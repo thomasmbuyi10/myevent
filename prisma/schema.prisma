@@ -1,0 +1,406 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  USER
+  ORGANIZER
+  VENDOR
+  CONTROLLER
+  ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  REJECTED
+  CANCELLED
+}
+
+enum TicketStatus {
+  VALID
+  USED
+  REFUNDED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  EBUCKS
+  GENIUSPAY
+  ORANGE_MONEY
+  AIRTEL_MONEY
+  MPESA
+  CASH
+}
+
+enum TransactionKind {
+  TOP_UP
+  TICKET_PURCHASE
+  SERVICE_PURCHASE
+  STAND_PAYMENT
+  WITHDRAWAL
+  REFUND
+  COMMISSION
+  ADJUSTMENT
+}
+
+enum TransactionStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  CANCELLED
+  REVERSED
+}
+
+enum ScanResult {
+  VALID
+  ALREADY_USED
+  INVALID
+  NEEDS_REVIEW
+}
+
+model User {
+  id             String           @id @default(cuid())
+  email          String?          @unique
+  phone          String?          @unique
+  displayName    String?
+  isActive       Boolean          @default(true)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  roles          RoleAssignment[]
+  events         Event[]           @relation("EventOrganizer")
+  tickets        Ticket[]          @relation("TicketBuyer")
+  wallet         Wallet?
+  payments       Payment[]
+  transactions   Transaction[]
+  invitations    Invitation[]      @relation("InvitationCreator")
+  claims         Invitation[]      @relation("InvitationClaimant")
+  staffEntries   EventStaff[]
+  managedStands  Stand[]
+  scans          ScanRecord[]
+  auditEntries   AuditLog[]         @relation("AuditActor")
+  temporary      TemporaryAccount?
+}
+
+model OtpChallenge {
+  id        String   @id @default(cuid())
+  email     String
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  consumedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([expiresAt])
+}
+
+model RoleAssignment {
+  id        String   @id @default(cuid())
+  userId    String
+  role      Role
+  scopeId   String?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role, scopeId])
+  @@index([role, scopeId])
+}
+
+model TemporaryAccount {
+  id        String   @id @default(cuid())
+  phone     String?
+  userId    String?  @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+}
+
+model Event {
+  id            String         @id @default(cuid())
+  organizerId   String
+  name          String
+  description   String?
+  venue         String
+  city          String         @default("Kinshasa")
+  startsAt      DateTime
+  endsAt        DateTime?
+  coverUrl      String?
+  status        EventStatus    @default(DRAFT)
+  reviewedAt    DateTime?
+  reviewNote    String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  organizer     User           @relation("EventOrganizer", fields: [organizerId], references: [id])
+  ticketTypes   TicketType[]
+  tickets       Ticket[]
+  services      Service[]
+  invitations   Invitation[]
+  staff         EventStaff[]
+  stands        Stand[]
+  scans         ScanRecord[]
+  auditEntries  AuditLog[]
+
+  @@index([status, startsAt])
+  @@index([organizerId, createdAt])
+}
+
+model TicketType {
+  id          String   @id @default(cuid())
+  eventId     String
+  name        String
+  priceFc     Int
+  quantity    Int
+  soldCount   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  tickets     Ticket[]
+
+  @@index([eventId, isActive])
+}
+
+model Ticket {
+  id           String       @id @default(cuid())
+  eventId      String
+  ticketTypeId String
+  buyerId      String?
+  paymentId    String?      @unique
+  qrTokenHash  String       @unique
+  status       TicketStatus @default(VALID)
+  issuedAt     DateTime     @default(now())
+  usedAt       DateTime?
+  event        Event        @relation(fields: [eventId], references: [id])
+  ticketType   TicketType   @relation(fields: [ticketTypeId], references: [id])
+  buyer        User?        @relation("TicketBuyer", fields: [buyerId], references: [id], onDelete: SetNull)
+  payment      Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  invitation   Invitation?
+  scans        ScanRecord[]
+
+  @@index([eventId, status])
+  @@index([buyerId, issuedAt])
+}
+
+model Invitation {
+  id          String   @id @default(cuid())
+  eventId     String
+  creatorId   String
+  claimantId  String?
+  ticketId    String?  @unique
+  recipient   String?
+  claimedAt   DateTime?
+  createdAt   DateTime @default(now())
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  creator     User     @relation("InvitationCreator", fields: [creatorId], references: [id])
+  claimant    User?    @relation("InvitationClaimant", fields: [claimantId], references: [id], onDelete: SetNull)
+  ticket      Ticket?  @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  @@index([eventId, claimedAt])
+}
+
+model EventStaff {
+  id        String   @id @default(cuid())
+  eventId   String
+  userId    String
+  role      Role
+  createdAt DateTime @default(now())
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId, role])
+}
+
+model Stand {
+  id               String      @id @default(cuid())
+  eventId          String
+  managerId        String?
+  name             String
+  slug             String      @unique
+  managerTokenHash String      @unique
+  description      String?
+  menuImageUrl     String?
+  isActive         Boolean     @default(true)
+  createdAt        DateTime    @default(now())
+  event            Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  manager          User?       @relation(fields: [managerId], references: [id], onDelete: SetNull)
+  services         Service[]
+  items            StandItem[]
+
+  @@index([eventId, isActive])
+}
+
+model StandItem {
+  id          String   @id @default(cuid())
+  standId     String
+  name        String
+  description String?
+  priceFc     Int
+  imageUrl    String?
+  isAvailable Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  stand       Stand    @relation(fields: [standId], references: [id], onDelete: Cascade)
+
+  @@index([standId, isAvailable])
+}
+
+model Service {
+  id          String           @id @default(cuid())
+  eventId     String
+  standId     String?
+  name        String
+  priceFc     Int
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  event       Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  stand       Stand?           @relation(fields: [standId], references: [id], onDelete: SetNull)
+  purchases   ServicePurchase[]
+
+  @@index([eventId, isActive])
+}
+
+model ServicePurchase {
+  id          String   @id @default(cuid())
+  serviceId   String
+  paymentId   String   @unique
+  quantity    Int      @default(1)
+  createdAt   DateTime @default(now())
+  service     Service  @relation(fields: [serviceId], references: [id])
+  payment     Payment  @relation(fields: [paymentId], references: [id])
+}
+
+model Wallet {
+  id        String       @id @default(cuid())
+  userId    String       @unique
+  balance   Int          @default(0)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries   LedgerEntry[]
+}
+
+model LedgerEntry {
+  id            String          @id @default(cuid())
+  walletId      String
+  amountFc      Int
+  kind          TransactionKind
+  transactionId String?
+  note          String?
+  createdAt     DateTime        @default(now())
+  wallet        Wallet          @relation(fields: [walletId], references: [id])
+  transaction   Transaction?    @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([walletId, createdAt])
+}
+
+model Payment {
+  id                String          @id @default(cuid())
+  userId            String
+  amountFc          Int
+  provider          PaymentProvider
+  status            PaymentStatus   @default(PENDING)
+  providerReference String?         @unique
+  payerPhone        String?
+  providerCheckoutUrl String?
+  idempotencyKey    String          @unique
+  confirmedAt       DateTime?
+  createdAt         DateTime        @default(now())
+  user              User            @relation(fields: [userId], references: [id])
+  ticket            Ticket?
+  servicePurchase   ServicePurchase?
+  refund            Refund?
+  withdrawal        Withdrawal?
+  transaction       Transaction?
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model Transaction {
+  id        String            @id @default(cuid())
+  userId    String
+  paymentId String?           @unique
+  kind      TransactionKind
+  amountFc  Int
+  status    TransactionStatus @default(PENDING)
+  summary   String
+  createdAt DateTime          @default(now())
+  user      User              @relation(fields: [userId], references: [id])
+  payment   Payment?          @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  entries   LedgerEntry[]
+
+  @@index([userId, createdAt])
+}
+
+model Withdrawal {
+  id          String            @id @default(cuid())
+  paymentId   String            @unique
+  destination String
+  requestedAt DateTime          @default(now())
+  completedAt DateTime?
+  payment     Payment           @relation(fields: [paymentId], references: [id])
+}
+
+model Refund {
+  id          String        @id @default(cuid())
+  paymentId   String        @unique
+  amountFc    Int
+  reason      String
+  status      PaymentStatus @default(PENDING)
+  createdAt   DateTime      @default(now())
+  payment     Payment       @relation(fields: [paymentId], references: [id])
+}
+
+model Commission {
+  id        String   @id @default(cuid())
+  name      String
+  rateBps   Int
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model ScanRecord {
+  id         String     @id @default(cuid())
+  ticketId   String
+  eventId    String
+  scannerId  String
+  result     ScanResult
+  deviceId   String?
+  scannedAt  DateTime   @default(now())
+  syncedAt   DateTime?
+  ticket     Ticket    @relation(fields: [ticketId], references: [id])
+  event      Event     @relation(fields: [eventId], references: [id])
+  scanner    User      @relation(fields: [scannerId], references: [id])
+
+  @@index([eventId, scannedAt])
+  @@index([ticketId, scannedAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  eventId   String?
+  action    String
+  target    String?
+  details   Json?
+  createdAt DateTime @default(now())
+  actor     User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  event     Event?   @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([eventId, createdAt])
+}

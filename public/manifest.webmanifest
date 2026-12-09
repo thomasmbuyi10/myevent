@@ -1,0 +1,13 @@
+{
+  "name": "my.event — Billetterie",
+  "short_name": "my.event",
+  "description": "Les événements près de vous, en quelques clics.",
+  "lang": "fr-CD",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b12",
+  "theme_color": "#090b12",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
