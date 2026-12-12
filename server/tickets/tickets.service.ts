@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketStatus, TransactionKind, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -37,7 +37,8 @@ export class TicketsService {
       userId, amountFc, provider: PaymentProvider.GENIUSPAY, status: PaymentStatus.PENDING,
       payerPhone: phone, idempotencyKey,
     } });
-    const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || 'http://localhost:5173').replace(/\/$/, '');
+    const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+    const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || (vercelHost ? `https://${vercelHost}` : 'http://localhost:5173')).replace(/\/$/, '');
     const returnUrl = `${appUrl}/?deposit_payment=${encodeURIComponent(payment.id)}`;
     const body: Record<string, unknown> = {
       amount: amountFc,
@@ -46,7 +47,7 @@ export class TicketsService {
       customer: { phone, country: 'CD' },
       success_url: returnUrl,
       error_url: returnUrl,
-      metadata: { payment_id: payment.id, user_id: userId },
+      metadata: { payment_id: payment.id, user_id: userId, amount_fc: amountFc },
     };
     if (operator !== 'auto') {
       body.payment_method = 'pawapay';
@@ -83,7 +84,7 @@ export class TicketsService {
     return payment;
   }
 
-  async handleGeniusPayWebhook(rawBody: Buffer | undefined, signature: string, timestamp: string) {
+  async handleGeniusPayWebhook(rawBody: Buffer | undefined, signature: string, timestamp: string, webhookEnvironmentHeader = '', webhookEventHeader = '') {
     const secret = process.env.GENIUSPAY_WEBHOOK_SECRET;
     if (!secret || !rawBody || !signature || !timestamp) throw new UnauthorizedException('Webhook GeniusPay invalide.');
     const timestampSeconds = Number(timestamp);
@@ -95,12 +96,16 @@ export class TicketsService {
     let event: { event?: string; environment?: string; data?: { reference?: string; amount?: number; currency?: string; status?: string; metadata?: Record<string, unknown> } };
     try { event = JSON.parse(rawBody.toString('utf8')) as typeof event; }
     catch { throw new BadRequestException('Corps du webhook GeniusPay invalide.'); }
+    if (event.event && webhookEventHeader && event.event !== webhookEventHeader) throw new BadRequestException('Événement GeniusPay incohérent.');
+    const eventName = event.event || webhookEventHeader;
+    if (!eventName) throw new BadRequestException('Événement GeniusPay manquant.');
     const reference = event.data?.reference;
     const paymentId = typeof event.data?.metadata?.payment_id === 'string' ? event.data.metadata.payment_id : '';
     const configuredEnvironment = (process.env.GENIUSPAY_ENVIRONMENT || 'sandbox').toLowerCase();
-    const webhookEnvironment = event.environment?.toLowerCase();
+    const webhookEnvironment = (event.environment || webhookEnvironmentHeader).toLowerCase();
     const expectedWebhookEnvironment = configuredEnvironment === 'production' ? 'live' : configuredEnvironment;
     if (!webhookEnvironment || webhookEnvironment !== expectedWebhookEnvironment) throw new UnauthorizedException('GeniusPay webhook environment mismatch.');
+    if (eventName === 'webhook.test') return { received: true, test: true };
     if (!reference || !paymentId) throw new BadRequestException('Référence GeniusPay manquante.');
 
     const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
@@ -108,16 +113,18 @@ export class TicketsService {
     const webhookAmount = Number(event.data?.amount);
     const webhookCurrency = event.data?.currency;
     const requestedCurrency = process.env.GENIUSPAY_CURRENCY || 'CDF';
-    const validWebhookCurrency = webhookCurrency === requestedCurrency || (requestedCurrency === 'CDF' && webhookCurrency === 'XOF');
-    const amountMismatch = requestedCurrency === 'XOF' || webhookCurrency === 'CDF'
-      ? webhookAmount !== payment.amountFc
-      : !Number.isFinite(webhookAmount) || webhookAmount <= 0;
+    const convertedCdfAmount = requestedCurrency === 'CDF' && webhookCurrency === 'XOF';
+    const validWebhookCurrency = webhookCurrency === requestedCurrency || convertedCdfAmount;
+    const metadataAmount = Number(event.data?.metadata?.amount_fc);
+    const amountMismatch = convertedCdfAmount
+      ? metadataAmount !== payment.amountFc || !Number.isFinite(webhookAmount) || webhookAmount <= 0
+      : webhookAmount !== payment.amountFc;
     if (!validWebhookCurrency || amountMismatch) {
       throw new BadRequestException('Le montant ou la devise du dépôt ne correspond pas.');
     }
 
-    if (event.event !== 'payment.success' || event.data?.status !== 'completed') {
-      const status = event.event === 'payment.cancelled' ? PaymentStatus.CANCELLED : event.event === 'payment.failed' || event.event === 'payment.expired' ? PaymentStatus.FAILED : null;
+    if (eventName !== 'payment.success' || event.data?.status !== 'completed') {
+      const status = eventName === 'payment.cancelled' ? PaymentStatus.CANCELLED : eventName === 'payment.failed' || eventName === 'payment.expired' ? PaymentStatus.FAILED : null;
       if (status) await this.prisma.payment.updateMany({ where: { id: payment.id, status: PaymentStatus.PENDING }, data: { status } });
       return { received: true };
     }
@@ -261,6 +268,9 @@ export class TicketsService {
     if (typeof code !== 'string' || code.length < 8 || code.length > 100) return { result: ScanResult.INVALID };
     const ticket = await this.prisma.ticket.findUnique({ where: { qrTokenHash: this.hashTicketCode(code) }, include: { event: true } });
     if (!ticket) return { result: ScanResult.INVALID };
+    const isAdmin = await this.prisma.roleAssignment.findFirst({ where: { userId: controllerId, role: Role.ADMIN }, select: { id: true } });
+    const isAssigned = await this.prisma.eventStaff.findUnique({ where: { eventId_userId_role: { eventId: ticket.eventId, userId: controllerId, role: Role.CONTROLLER } }, select: { id: true } });
+    if (!isAdmin && !isAssigned) throw new ForbiddenException('Tu n’es pas affecté au contrôle des billets de cet événement.');
     if (eventId && ticket.eventId !== eventId) {
       await this.prisma.scanRecord.create({ data: { ticketId: ticket.id, eventId: ticket.eventId, scannerId: controllerId, result: ScanResult.NEEDS_REVIEW } });
       return { result: ScanResult.NEEDS_REVIEW, eventName: ticket.event.name };

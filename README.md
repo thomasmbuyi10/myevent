@@ -23,6 +23,12 @@ L’interface est disponible sur `http://localhost:5173` et l’API sur `http://
 
 Pour une base Supabase, configure `DATABASE_URL` avec l’URL de connexion adaptée à l’application et `DIRECT_URL` avec la connexion directe de la base, utilisée par Prisma Migrate. Applique ensuite les migrations avec `npm run db:migrate`. L’API NestJS doit tourner sur un hébergement Node.js accessible publiquement; le frontend peut être servi séparément. Configure `VITE_API_URL`, `WEB_ORIGIN` et `APP_URL` avec les adresses publiques correspondantes.
 
+## Déploiement sur Vercel
+
+Le frontend Vite est servi depuis `dist/`. La fonction `api/[...path].ts` expose l’API NestJS sur le même domaine (`/api/*`), notamment le webhook GeniusPay. En production, le frontend utilise automatiquement son propre domaine comme origine d’API; en local il continue d’utiliser `http://localhost:3000`. La route GeniusPay à enregistrer est `https://VOTRE-DOMAINE/api/webhooks/geniuspay`.
+
+Vercel doit disposer des variables serveur runtime : `DATABASE_URL`, `JWT_SECRET`, `OTP_HASH_SECRET`, `GENIUSPAY_BASE_URL`, `GENIUSPAY_ENVIRONMENT`, `GENIUSPAY_API_KEY`, `GENIUSPAY_API_SECRET`, `GENIUSPAY_CURRENCY` et `GENIUSPAY_WEBHOOK_SECRET`. Ajoute aussi les variables SMTP et Supabase Storage si ces fonctions sont activées. Le secret webhook se nomme `GENIUSPAY_WEBHOOK_SECRET` et doit correspondre à l’environnement sélectionné dans `GENIUSPAY_ENVIRONMENT` (`sandbox` ou `live`). Les variables `GENIUSPAY_API_KEY` et `GENIUSPAY_API_SECRET` doivent être celles du même environnement. Ne préfixe aucun secret avec `VITE_`.
+
 ## Connexion par e-mail
 
 L’OTP de production est envoyé par SMTP. Renseigne `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` et `SMTP_FROM`, puis mets `OTP_DEV_MODE=false`. Remplace également `JWT_SECRET` et `OTP_HASH_SECRET` par des secrets aléatoires. Les routes sont `POST /api/auth/request-code`, `POST /api/auth/verify-code` et `GET /api/auth/me`; un code expire après cinq minutes.
@@ -31,7 +37,9 @@ Les comptes existants ayant seulement un numéro doivent être associés à une 
 
 ## Dépôts GeniusPay
 
-La page « Mon argent » demande le montant, le numéro Mobile Money et l’opérateur. Les dépôts acceptent de 1 000 à 1 000 000 FC. Configure côté serveur `GENIUSPAY_BASE_URL` (base `https://geniuspay.ci/api/v1/merchant`), `GENIUSPAY_ENVIRONMENT` (`sandbox` ou `live`), `GENIUSPAY_API_KEY`, `GENIUSPAY_API_SECRET`, `GENIUSPAY_WEBHOOK_SECRET` et `GENIUSPAY_CURRENCY` (`CDF` pour la RDC). GeniusPay attend `X-API-Key` et `X-API-Secret`; les clés sandbox commencent par `pk_sandbox_` et `sk_sandbox_`, les clés de production par `pk_live_` et `sk_live_`. L’API complète automatiquement l’endpoint `/payments`. Configure dans GeniusPay le webhook public `POST /api/webhooks/geniuspay` et son secret côté serveur. Seul un webhook signé, récent et du même environnement crédite le portefeuille. GeniusPay peut convertir le montant CDF en XOF dans son webhook; le portefeuille my.event crédite le montant FC demandé qui est conservé dans le paiement local. Sans les clés et le secret webhook, aucun dépôt réel ne démarre.
+La page « Mon argent » demande le montant, le numéro Mobile Money et l’opérateur. Les dépôts acceptent de 1 000 à 1 000 000 FC. Configure côté serveur `GENIUSPAY_BASE_URL` (base `https://geniuspay.ci/api/v1/merchant`), `GENIUSPAY_ENVIRONMENT` (`sandbox` ou `live`), `GENIUSPAY_API_KEY`, `GENIUSPAY_API_SECRET`, `GENIUSPAY_WEBHOOK_SECRET` et `GENIUSPAY_CURRENCY` (`CDF` pour la RDC). GeniusPay attend `X-API-Key` et `X-API-Secret`; les clés sandbox commencent par `pk_sandbox_` et `sk_sandbox_`, les clés de production par `pk_live_` et `sk_live_`. L’API complète automatiquement l’endpoint `/payments`. Configure dans GeniusPay le webhook public `POST /api/webhooks/geniuspay` et son secret côté serveur. GeniusPay transmet l’environnement dans l’en-tête `X-Webhook-Environment` ou dans le corps. Seul un webhook signé, récent et du même environnement crédite le portefeuille. GeniusPay peut convertir le montant CDF en XOF; dans ce cas, la référence et le montant CDF d’origine dans les métadonnées sont vérifiés avant crédit.
+
+Pour essayer le vrai sandbox en local, expose temporairement l’API sur une URL HTTPS publique avec un tunnel, puis enregistre cette URL comme webhook GeniusPay. Garde `APP_URL` sur l’adresse locale du frontend pour le retour après paiement, `WEB_ORIGIN` doit autoriser son origine, et `VITE_API_URL` doit pointer vers l’API joignable depuis le navigateur. GeniusPay ne peut pas appeler directement `localhost`. Remplace les clés sandbox par les clés live et mets `GENIUSPAY_ENVIRONMENT=live` uniquement sur l’environnement de production; ne réutilise jamais le secret webhook live en local.
 
 Le retour de paiement utilise `APP_URL`. Les clés GeniusPay et SMTP restent côté serveur et ne doivent jamais être placées dans les variables `VITE_*`.
 
@@ -42,6 +50,10 @@ Le retour de paiement utilise `APP_URL`. Les clés GeniusPay et SMTP restent cô
 Routes : `POST /api/organizer/events/:eventId/stands`, `GET /api/stands/:slug`, `GET/PATCH /api/stands/:slug/manage`, `POST /api/stands/:slug/manage/items` et `PATCH /api/stands/:slug/manage/items/:itemId`. Le lien de gestion contient un jeton privé; il faut le transmettre uniquement au gérant concerné. La page publique du stand est visible quand l’événement est publié.
 
 ## Événements et billets
+
+Lors de la création d’un événement, l’organisateur peut joindre jusqu’à quatre photos JPG, PNG ou WebP. Elles sont redimensionnées et compressées dans le navigateur, puis téléversées dans Supabase Storage pour les afficher dans les événements publics et l’écran de validation. Après mise à jour du code, applique les migrations sur la base avec `npx prisma migrate deploy`, puis redémarre l’API.
+
+Les photos d’événement sont téléversées par l’API dans Supabase Storage; seule leur URL publique est gardée dans PostgreSQL. Configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (clé serveur secrète) et `SUPABASE_STORAGE_BUCKET` dans l’environnement de l’API. Le bucket est créé et rendu public en lecture par l’API au premier téléversement; les fichiers acceptés sont JPG, PNG et WebP. Après configuration, exécute `npm run storage:migrate-event-photos` pour déplacer les anciennes photos encodées dans la base. Ne place jamais la clé `service_role` dans une variable `VITE_*` ni dans le navigateur.
 
 L’organisateur crée un événement avec `POST /api/organizer/events`, le modifie avec `PATCH /api/organizer/events/:id` et l’envoie en validation avec `POST /api/organizer/events/:id/submit`. La modération utilise `GET /api/admin/events` et `PATCH /api/admin/events/:id/review`. Portefeuille et billets : `GET /api/wallet`, `GET /api/tickets/mine`, `POST /api/tickets/purchase` et `POST /api/tickets/scan`. Les routes privées requièrent un jeton Bearer et les rôles appropriés.
 

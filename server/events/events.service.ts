@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { EventStatus, Prisma } from '@prisma/client';
+import { EventStatus, Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { SupabaseStorageService } from '../storage/supabase-storage.service';
 
 export type EventDraftInput = {
   name?: string;
@@ -10,6 +11,7 @@ export type EventDraftInput = {
   startsAt?: string;
   endsAt?: string;
   coverUrl?: string;
+  photos?: string[];
   ticketTypes?: Array<{ name?: string; priceFc?: number; quantity?: number }>;
   services?: Array<{ name?: string; priceFc?: number }>;
 };
@@ -23,6 +25,7 @@ const eventSummary = {
   startsAt: true,
   endsAt: true,
   coverUrl: true,
+  photos: true,
   status: true,
   ticketTypes: { select: { id: true, name: true, priceFc: true, quantity: true, soldCount: true } },
   services: { where: { isActive: true }, select: { id: true, name: true, priceFc: true } },
@@ -30,7 +33,10 @@ const eventSummary = {
 
 @Injectable()
 export class EventsService {
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(SupabaseStorageService) private readonly storage: SupabaseStorageService,
+  ) {}
 
   listPublished() {
     const where: Prisma.EventWhereInput = {
@@ -49,6 +55,7 @@ export class EventsService {
         city: true,
         startsAt: true,
         coverUrl: true,
+        photos: true,
         ticketTypes: {
           where: { isActive: true },
           orderBy: { priceFc: 'asc' },
@@ -71,6 +78,7 @@ export class EventsService {
         startsAt: true,
         endsAt: true,
         coverUrl: true,
+        photos: true,
         ticketTypes: {
           where: { isActive: true },
           orderBy: { priceFc: 'asc' },
@@ -92,9 +100,27 @@ export class EventsService {
     });
   }
 
-  createDraft(organizerId: string, input: EventDraftInput) {
+  async assignStaff(organizerId: string, eventId: string, inputEmail: string, role: Role) {
+    if (role !== Role.CONTROLLER && role !== Role.VENDOR) throw new BadRequestException('Choisis un rôle de gérant de stand ou de contrôleur.');
+    const email = inputEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Entre une adresse e-mail valide.');
+    const event = await this.prisma.event.findUnique({ where: { id: eventId }, select: { id: true, organizerId: true } });
+    if (!event) throw new NotFoundException('Événement introuvable.');
+    if (event.organizerId !== organizerId) throw new ForbiddenException('Cet événement appartient à un autre organisateur.');
+    const user = await this.prisma.user.findUnique({ where: { email }, select: { id: true, email: true } });
+    if (!user) throw new NotFoundException('Cette personne doit créer son compte my.event avant de recevoir une mission.');
+    await this.prisma.eventStaff.upsert({
+      where: { eventId_userId_role: { eventId, userId: user.id, role } },
+      create: { eventId, userId: user.id, role },
+      update: {},
+    });
+    await this.prisma.auditLog.create({ data: { actorId: organizerId, eventId, action: 'EVENT_STAFF_ASSIGNED', target: user.id, details: { email, role } } });
+    return { email: user.email, role, eventId };
+  }
+
+  async createDraft(organizerId: string, input: EventDraftInput) {
     const event = this.validateDraft(input, true);
-    return this.prisma.event.create({
+    const created = await this.prisma.event.create({
       data: {
         organizerId,
         name: event.name!,
@@ -104,11 +130,14 @@ export class EventsService {
         startsAt: event.startsAt!,
         endsAt: event.endsAt,
         coverUrl: event.coverUrl,
+        photos: [],
         ticketTypes: { create: this.validateTicketTypes(input.ticketTypes) },
         services: { create: this.validateServices(input.services) },
       },
-      select: eventSummary,
+      select: { id: true },
     });
+    const photos = await this.storage.storeEventPhotos(created.id, event.photos || []);
+    return this.prisma.event.update({ where: { id: created.id }, data: { photos }, select: eventSummary });
   }
 
   async updateDraft(organizerId: string, eventId: string, input: EventDraftInput) {
@@ -132,6 +161,7 @@ export class EventsService {
     if (event.startsAt !== undefined) data.startsAt = event.startsAt;
     if (event.endsAt !== undefined) data.endsAt = event.endsAt;
     if (event.coverUrl !== undefined) data.coverUrl = event.coverUrl;
+    if (input.photos !== undefined) data.photos = await this.storage.storeEventPhotos(eventId, event.photos || []);
     if (input.ticketTypes !== undefined) {
       data.ticketTypes = { deleteMany: {}, create: this.validateTicketTypes(input.ticketTypes) };
     }
@@ -199,7 +229,20 @@ export class EventsService {
     if (startsAt && Number.isNaN(startsAt.getTime())) throw new BadRequestException('La date de début est invalide.');
     if (endsAt && Number.isNaN(endsAt.getTime())) throw new BadRequestException('La date de fin est invalide.');
     if (startsAt && endsAt && endsAt <= startsAt) throw new BadRequestException('La fin doit être après le début.');
-    return { ...input, name, venue, startsAt, endsAt };
+    return { ...input, name, venue, startsAt, endsAt, photos: input.photos === undefined ? undefined : this.validatePhotos(input.photos) };
+  }
+
+  private validatePhotos(photos: string[]) {
+    if (!Array.isArray(photos) || photos.length > 4) throw new BadRequestException('Ajoute au maximum 4 photos à ton événement.');
+    return photos.map((photo) => {
+      if (typeof photo !== 'string' || photo.length > 1_100_000) throw new BadRequestException('Chaque photo doit faire moins de 800 Ko après compression.');
+      if (/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)) return photo;
+      try {
+        const url = new URL(photo);
+        if (url.protocol === 'https:') return photo;
+      } catch { /* Invalid image URLs are rejected below. */ }
+      throw new BadRequestException('Chaque photo doit être une image ou un lien HTTPS.');
+    });
   }
 
   private validateTicketTypes(items?: EventDraftInput['ticketTypes']) {

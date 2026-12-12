@@ -6,18 +6,19 @@ import {
 } from 'lucide-react';
 import { makeTicketQr } from './qr';
 import { StandPortal } from './StandPortal';
+import './event-photos.css';
 
 type Role = 'client' | 'organizer' | 'vendor' | 'controller' | 'admin';
 type EventItem = {
   id: string; title: string; date: string; location: string; price: number;
   category: string; color: string; art: string; attendees: string; ticketTypes?: Array<{ id?: string; name: string; price: number }>;
-  services?: Array<{ id?: string; name: string; price: number }>;
+  services?: Array<{ id?: string; name: string; price: number }>; photos?: string[]; coverUrl?: string | null;
 };
 type TicketItem = { id: string; eventId: string; type: string; price: number; used: boolean; status?: string; qrCode?: string; eventTitle?: string; eventDate?: string; location?: string };
 type InvitationItem = { id: string; recipient: string | null; claimedAt: string | null; creatorId: string; claimantId: string | null; ticket: { id: string; status: string } | null; event: { id: string; name: string; venue: string; startsAt: string } };
 type WalletEntry = { amountFc: number; kind: string; note: string | null; createdAt: string };
-type ManagedEvent = { id: string; name: string; startsAt: string; venue: string; status: string; organizer: { phone: string | null; email?: string | null } };
-type OrganizerEvent = { id: string; name: string; startsAt: string; venue: string; status: string; ticketTypes: Array<{ quantity: number; soldCount: number; priceFc: number }> };
+type ManagedEvent = { id: string; name: string; startsAt: string; venue: string; status: string; coverUrl?: string | null; photos?: string[]; organizer: { phone: string | null; email?: string | null } };
+type OrganizerEvent = { id: string; name: string; startsAt: string; venue: string; status: string; coverUrl?: string | null; photos?: string[]; ticketTypes: Array<{ quantity: number; soldCount: number; priceFc: number }> };
 type ManagedUser = { id: string; phone: string | null; email: string | null; displayName: string | null; roles: Array<{ role: string; scopeId: string | null }> };
 type StandLink = { id: string; name: string; slug: string; publicUrl: string; managerUrl: string };
 
@@ -27,8 +28,33 @@ const events: EventItem[] = [
   { id: 'demo-comedy', title: 'Rires de Kin', date: 'Ven. 15 jan. · 19 h', location: 'Showbuzz, Ngaliema', price: 8000, category: 'HUMOUR', color: '#eea638', art: '☺', attendees: 'Le meilleur du stand-up' },
 ];
 const roleNames: Record<Role, string> = { client: 'Utilisateur', organizer: 'Organisateur', vendor: 'Gérant de stand', controller: 'Contrôleur', admin: 'Administrateur' };
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3000').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3000')).replace(/\/$/, '');
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
+const ORGANIZER_PHONE = '+243974151873';
+const ORGANIZER_EMAIL = 'Myeventmy14@gmail.com';
 const money = (value: number) => new Intl.NumberFormat('fr-FR').format(value);
+
+async function compressEventPhoto(file: File) {
+  if (!file.type.startsWith('image/')) throw new Error('Choisis un fichier image.');
+  if (file.size > 12 * 1024 * 1024) throw new Error('Chaque photo doit faire moins de 12 Mo.');
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1440 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) { bitmap.close(); throw new Error('Impossible de lire cette photo.'); }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Impossible de traiter cette photo.')), 'image/jpeg', 0.78));
+  if (blob.size > 800 * 1024) throw new Error('Une photo reste trop volumineuse après compression. Essaie une autre image.');
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Impossible de lire cette photo.'));
+    reader.onerror = () => reject(new Error('Impossible de lire cette photo.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 function App() {
   const [role, setRole] = useState<Role>('client');
@@ -51,11 +77,13 @@ function App() {
   const [eventDate, setEventDate] = useState('');
   const [eventTime, setEventTime] = useState('');
   const [eventVenue, setEventVenue] = useState('');
+  const [eventPhotos, setEventPhotos] = useState<string[]>([]);
   const [ticketPriceFc, setTicketPriceFc] = useState('5000');
   const [ticketQuantity, setTicketQuantity] = useState('100');
   const [serviceName, setServiceName] = useState('');
   const [servicePriceFc, setServicePriceFc] = useState('');
   const [standNames, setStandNames] = useState('');
+  const [controllerEmails, setControllerEmails] = useState('');
   const [standLinks, setStandLinks] = useState<StandLink[]>([]);
   const [submittingEvent, setSubmittingEvent] = useState(false);
   const [purchasingTicket, setPurchasingTicket] = useState(false);
@@ -64,18 +92,28 @@ function App() {
   const [showMenu, setShowMenu] = useState(false);
   const [balance, setBalance] = useState(() => {
     const saved = Number(localStorage.getItem('my-event-demo-balance'));
-    return Number.isFinite(saved) && saved >= 0 ? saved : 10000;
+    return Number.isFinite(saved) && saved >= 0 ? saved : DEMO_MODE ? 10000 : 0;
   });
   const [walletEntries, setWalletEntries] = useState<WalletEntry[]>(() => {
     try { return JSON.parse(localStorage.getItem('my-event-demo-history') || '[]') as WalletEntry[]; } catch { return []; }
   });
-  const [eventItems, setEventItems] = useState(events);
+  const [eventItems, setEventItems] = useState<EventItem[]>(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem('my-event-events') || '[]') as EventItem[];
+      return cached.length ? cached : DEMO_MODE ? events : [];
+    } catch { return DEMO_MODE ? events : []; }
+  });
   const [apiAvailable, setApiAvailable] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [authToken, setAuthToken] = useState(() => localStorage.getItem('my-event-token') || '');
   const [authRoles, setAuthRoles] = useState<string[]>([]);
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [loginStage, setLoginStage] = useState<'email' | 'code'>('email');
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginOpen, setLoginOpen] = useState(() => !localStorage.getItem('my-event-token'));
+  const [loginStage, setLoginStage] = useState<'form' | 'code' | 'password'>('form');
+  const [loginMode, setLoginMode] = useState<'register' | 'password' | 'code'>('register');
+  const [loginName, setLoginName] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginPasswordConfirm, setLoginPasswordConfirm] = useState('');
+  const [loginEmail, setLoginEmail] = useState('tmbuyi299@gmail.com');
   const [loginCode, setLoginCode] = useState('');
   const [loginMessage, setLoginMessage] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -92,15 +130,22 @@ function App() {
   const [adminBusyId, setAdminBusyId] = useState('');
 
   useEffect(() => {
-    type ApiEvent = { id: string; name: string; venue: string; city: string; startsAt: string; description: string | null; ticketTypes: Array<{ id: string; name: string; priceFc: number }>; services: Array<{ id: string; name: string; priceFc: number }> };
+    const update = () => setIsOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
+  }, []);
+
+  useEffect(() => {
+    type ApiEvent = { id: string; name: string; venue: string; city: string; startsAt: string; description: string | null; coverUrl?: string | null; photos?: string[]; ticketTypes: Array<{ id: string; name: string; priceFc: number }>; services: Array<{ id: string; name: string; priceFc: number }> };
     const colors = ['#f2644b', '#8868e9', '#eea638', '#388e83'];
     const symbols = ['♫', '✳', '☺', '✦'];
     fetch(`${API_BASE}/api/events`)
       .then((response) => response.ok ? response.json() as Promise<ApiEvent[]> : Promise.reject())
       .then((rows) => {
         setApiAvailable(true);
-        if (rows.length === 0) { setEventItems([]); return; }
-        setEventItems(rows.map((event, index) => ({
+        if (rows.length === 0) { setEventItems([]); localStorage.setItem('my-event-events', '[]'); return; }
+        const mapped = rows.map((event, index) => ({
           id: event.id,
           title: event.name,
           date: new Date(event.startsAt).toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
@@ -110,9 +155,13 @@ function App() {
           color: colors[index % colors.length],
           art: symbols[index % symbols.length],
           attendees: event.description || 'Un moment à partager',
+          coverUrl: event.coverUrl,
+          photos: event.photos || [],
           ticketTypes: event.ticketTypes.map((type) => ({ id: type.id, name: type.name, price: type.priceFc })),
           services: event.services.map((service) => ({ id: service.id, name: service.name, price: service.priceFc })),
-        })));
+        }));
+        setEventItems(mapped);
+        localStorage.setItem('my-event-events', JSON.stringify(mapped));
       })
       .catch(() => undefined);
   }, []);
@@ -153,19 +202,23 @@ function App() {
     if (!authToken) return;
     fetch(`${API_BASE}/api/auth/me`, { headers: { authorization: `Bearer ${authToken}` } })
       .then(async (response) => {
-        if (!response.ok) throw new Error('Session expirée');
+        if (response.status === 401) {
+          localStorage.removeItem('my-event-token');
+          setAuthToken('');
+          setAuthRoles([]);
+          setLoginOpen(true);
+          return null;
+        }
+        if (!response.ok) return null;
         return response.json() as Promise<{ roles: string[] }>;
       })
       .then((account) => {
+        if (!account) return;
         setAuthRoles(account.roles);
         const firstRole = account.roles.map(toUiRole).find((item): item is Role => Boolean(item));
         if (firstRole) { setRole(firstRole); setTab(defaultTab(firstRole)); }
       })
-      .catch(() => {
-        localStorage.removeItem('my-event-token');
-        setAuthToken('');
-        setAuthRoles([]);
-      });
+      .catch(() => undefined);
   }, [authToken]);
 
   useEffect(() => {
@@ -220,16 +273,23 @@ function App() {
       date: new Date(event.startsAt).toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
       location: event.venue, price: 0, category: event.status, color: '#8868e9', art: '✳',
       attendees: `${event.ticketTypes.reduce((sum, type) => sum + type.soldCount, 0)} billets vendus`,
+      photos: event.photos || [], coverUrl: event.coverUrl,
     }))
     : eventItems.slice(0, 1), [authToken, eventItems, organizerEvents]);
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 2600); };
   const switchRole = (nextRole: Role) => {
-    if (authToken && !authRoles.includes(toApiRole(nextRole))) return;
+    const allowed = !authToken || authRoles.includes(toApiRole(nextRole))
+      || (nextRole === 'organizer' && (authRoles.includes('USER') || authRoles.includes('ORGANIZER')))
+      || (nextRole === 'client' && authRoles.includes('USER'));
+    if (!allowed) return;
     setRole(nextRole); setTab(defaultTab(nextRole)); setSelectedEvent(null); setStep(0); setShowRoles(false);
   };
 
   async function requestLoginCode(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loginMode === 'register') {
+      if (loginName.trim().length < 2) { setLoginMessage('Entre un nom d’au moins 2 caractères.'); return; }
+    }
     setLoginBusy(true);
     setLoginMessage('Envoi du code…');
     try {
@@ -252,7 +312,7 @@ function App() {
     setLoginMessage('Vérification…');
     try {
       const response = await fetch(`${API_BASE}/api/auth/verify-code`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, code: loginCode }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, code: loginCode, ...(loginMode === 'register' ? { displayName: loginName.trim() } : {}) }),
       });
       const result = await response.json() as { accessToken?: string; user?: { roles: string[] }; message?: string };
       if (!response.ok || !result.accessToken) throw new Error(result.message || 'Code incorrect ou expiré.');
@@ -261,12 +321,64 @@ function App() {
       setAuthRoles(result.user?.roles || []);
       const firstRole = result.user?.roles.map(toUiRole).find((item): item is Role => Boolean(item));
       if (firstRole) { setRole(firstRole); setTab(defaultTab(firstRole)); }
+      if (loginMode === 'register') {
+        setLoginStage('password');
+        setLoginMessage('Adresse vérifiée. Choisis maintenant ton mot de passe de connexion.');
+      } else {
+        setLoginOpen(false);
+        setLoginStage('form');
+        setLoginMessage('');
+        flash('Tu es connecté.');
+      }
+    } catch (error) {
+      setLoginMessage(error instanceof Error ? error.message : 'La connexion a échoué.');
+    } finally { setLoginBusy(false); }
+  }
+
+  async function loginWithPassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoginBusy(true);
+    setLoginMessage('Connexion…');
+    try {
+      const response = await fetch(`${API_BASE}/api/auth/login-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      });
+      const result = await response.json() as { accessToken?: string; user?: { roles: string[] }; message?: string };
+      if (!response.ok || !result.accessToken) throw new Error(result.message || 'E-mail ou mot de passe incorrect.');
+      localStorage.setItem('my-event-token', result.accessToken);
+      setAuthToken(result.accessToken);
+      setAuthRoles(result.user?.roles || []);
+      const firstRole = result.user?.roles.map(toUiRole).find((item): item is Role => Boolean(item));
+      if (firstRole) { setRole(firstRole); setTab(defaultTab(firstRole)); }
       setLoginOpen(false);
-      setLoginStage('email');
+      setLoginPassword('');
       setLoginMessage('');
       flash('Tu es connecté.');
     } catch (error) {
       setLoginMessage(error instanceof Error ? error.message : 'La connexion a échoué.');
+    } finally { setLoginBusy(false); }
+  }
+
+  async function saveLoginPassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (loginPassword.length < 8) { setLoginMessage('Choisis un mot de passe d’au moins 8 caractères.'); return; }
+    if (loginPassword !== loginPasswordConfirm) { setLoginMessage('Les deux mots de passe ne correspondent pas.'); return; }
+    setLoginBusy(true);
+    setLoginMessage('Enregistrement…');
+    try {
+      const response = await fetch(`${API_BASE}/api/auth/set-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${authToken}` }, body: JSON.stringify({ password: loginPassword }),
+      });
+      const result = await response.json() as { message?: string };
+      if (!response.ok) throw new Error(result.message || 'Impossible d’enregistrer le mot de passe.');
+      setLoginOpen(false);
+      setLoginStage('form');
+      setLoginPassword('');
+      setLoginPasswordConfirm('');
+      setLoginMessage('');
+      flash('Compte créé. Tu es connecté.');
+    } catch (error) {
+      setLoginMessage(error instanceof Error ? error.message : 'Impossible d’enregistrer le mot de passe.');
     } finally { setLoginBusy(false); }
   }
 
@@ -292,14 +404,7 @@ function App() {
       setStep(5);
       return;
     }
-    if (!authToken) {
-      const previewEvent: EventItem = { id: `demo-${Date.now()}`, title: eventName.trim(), date: startsAt.toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), location: eventVenue.trim(), price: Number(ticketPriceFc), category: 'EN ATTENTE', color: '#8868e9', art: '✳', attendees: 'Démonstration · en attente de validation' };
-      setMyCreatedEvent(previewEvent);
-      setStep(0);
-      setTab('my-event');
-      flash('Démonstration : événement enregistré sur cet appareil.');
-      return;
-    }
+    if (!authToken) { setLoginOpen(true); return; }
     setSubmittingEvent(true);
     try {
       const headers = { 'content-type': 'application/json', authorization: `Bearer ${authToken}` };
@@ -307,6 +412,7 @@ function App() {
         method: 'POST', headers,
         body: JSON.stringify({
           name: eventName.trim(), venue: eventVenue.trim(), city: 'Kinshasa', startsAt: startsAt.toISOString(),
+          photos: eventPhotos,
           ticketTypes: [{ name: 'Standard', priceFc: Number(ticketPriceFc), quantity: Number(ticketQuantity) }],
           services: serviceName.trim() ? [{ name: serviceName.trim(), priceFc: Number(servicePriceFc) }] : [],
         }),
@@ -320,11 +426,18 @@ function App() {
         if (!standsResponse.ok || !Array.isArray(createdStands)) throw new Error(!Array.isArray(createdStands) ? createdStands.message || 'Impossible de créer les stands.' : 'Impossible de créer les stands.');
         setStandLinks(createdStands);
       } else setStandLinks([]);
+      for (const email of controllerEmails.split(',').map((value) => value.trim()).filter(Boolean)) {
+        const staffResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/staff`, {
+          method: 'POST', headers, body: JSON.stringify({ email, role: 'CONTROLLER' }),
+        });
+        const staffResult = await staffResponse.json() as { message?: string };
+        if (!staffResponse.ok) throw new Error(staffResult.message || `Impossible d’affecter ${email} au contrôle des billets.`);
+      }
       const submitResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/submit`, { method: 'POST', headers });
       const submitted = await submitResponse.json() as { message?: string };
       if (!submitResponse.ok) throw new Error(submitted.message || 'Impossible d’envoyer l’événement.');
-      setMyCreatedEvent({ id: created.id, title: eventName, date: startsAt.toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), location: eventVenue, price: Number(ticketPriceFc), category: 'EN ATTENTE', color: '#8868e9', art: '✳', attendees: 'En attente de validation' });
-      setOrganizerEvents((current) => [{ id: created.id!, name: eventName, startsAt: startsAt.toISOString(), venue: eventVenue, status: 'PENDING_REVIEW', ticketTypes: [{ quantity: Number(ticketQuantity), soldCount: 0, priceFc: Number(ticketPriceFc) }] }, ...current.filter((item) => item.id !== created.id)]);
+      setMyCreatedEvent({ id: created.id, title: eventName, date: startsAt.toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), location: eventVenue, price: Number(ticketPriceFc), category: 'PENDING_REVIEW', color: '#8868e9', art: '✳', attendees: 'En attente de validation', photos: eventPhotos });
+      setOrganizerEvents((current) => [{ id: created.id!, name: eventName, startsAt: startsAt.toISOString(), venue: eventVenue, status: 'PENDING_REVIEW', photos: eventPhotos, ticketTypes: [{ quantity: Number(ticketQuantity), soldCount: 0, priceFc: Number(ticketPriceFc) }] }, ...current.filter((item) => item.id !== created.id)]);
       setStep(0);
       setTab('my-event');
       flash('Événement envoyé pour validation.');
@@ -366,11 +479,12 @@ function App() {
 
   async function buyTicket() {
     if (!selectedEvent) return;
-    if (apiAvailable && !authToken) {
+    if (!authToken) {
       setLoginOpen(true);
       setLoginMessage('Connecte-toi pour acheter ce billet.');
       return;
     }
+    if (!apiAvailable && !DEMO_MODE) { flash('Le serveur est indisponible. Le mode démo est désactivé.'); return; }
     const ticketChoices = selectedEvent.ticketTypes?.length ? selectedEvent.ticketTypes : [{ name: 'Standard', price: selectedEvent.price }, { name: 'VIP', price: selectedEvent.price * 3 }];
     const selectedChoice = ticketChoices.find((choice) => choice.name === ticketType) || ticketChoices[0];
     const price = selectedChoice.price;
@@ -410,7 +524,8 @@ function App() {
 
   async function buyEventService(service: { id?: string; name: string; price: number }) {
     if (!selectedEvent) return;
-    if (apiAvailable && !authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour acheter ce service.'); return; }
+    if (!authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour acheter ce service.'); return; }
+    if (!apiAvailable && !DEMO_MODE) { flash('Le serveur est indisponible. Le mode démo est désactivé.'); return; }
     setCommerceBusy(service.id || service.name);
     try {
       if (apiAvailable && authToken) {
@@ -435,7 +550,8 @@ function App() {
   }
 
   async function topUpDemoWallet() {
-    if (apiAvailable && !authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour créditer le portefeuille de démonstration.'); return; }
+    if (!authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour créditer le portefeuille de démonstration.'); return; }
+    if (!apiAvailable && !DEMO_MODE) { flash('Le serveur est indisponible. Le mode démo est désactivé.'); return; }
     if (apiAvailable && authToken) {
       setCommerceBusy('topup');
       try {
@@ -462,9 +578,10 @@ function App() {
     event.preventDefault();
     if (!authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour faire un dépôt.'); return; }
     const amountFc = Number(depositAmount);
-    if (!Number.isInteger(amountFc) || amountFc < 1000) { flash('Le dépôt minimum est de 1 000 FC.'); return; }
+    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) { flash('Choisis un dépôt entre 1 000 et 1 000 000 FC.'); return; }
     setCommerceBusy('deposit');
     try {
+      if (!navigator.onLine) throw new Error('Connecte-toi à Internet pour ouvrir le paiement sécurisé GeniusPay.');
       const response = await fetch(`${API_BASE}/api/wallet/deposits`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${authToken}` },
@@ -472,6 +589,7 @@ function App() {
       });
       const result = await response.json() as { paymentUrl?: string; message?: string };
       if (!response.ok || !result.paymentUrl) throw new Error(result.message || 'Le dépôt n’a pas pu être démarré.');
+      if (new URL(result.paymentUrl, API_BASE).protocol !== 'https:' && new URL(result.paymentUrl, API_BASE).origin !== new URL(API_BASE).origin) throw new Error('Adresse de paiement GeniusPay invalide.');
       window.location.assign(result.paymentUrl);
     } catch (error) {
       flash(error instanceof Error ? error.message : 'Le service de dépôt ne répond pas.');
@@ -527,6 +645,7 @@ function App() {
         const walletResponse = await fetch(`${API_BASE}/api/wallet`, { headers: { authorization: `Bearer ${authToken}` } });
         if (walletResponse.ok) { const wallet = await walletResponse.json() as { balance: number; entries: WalletEntry[] }; setBalance(wallet.balance); setWalletEntries(wallet.entries); }
       } else {
+        if (!DEMO_MODE) throw new Error('Le serveur est indisponible. Le mode démo est désactivé.');
         setBalance((current) => { const next = current + ticket.price; localStorage.setItem('my-event-demo-balance', String(next)); return next; });
         const entry = { amountFc: ticket.price, kind: 'REFUND', note: `Remboursement · ${ticket.eventTitle || ticket.id}`, createdAt: new Date().toISOString() };
         setWalletEntries((current) => { const next = [entry, ...current]; localStorage.setItem('my-event-demo-history', JSON.stringify(next)); return next; });
@@ -544,6 +663,8 @@ function App() {
   }
 
   async function verifyScannedTicket(code: string) {
+    if (!authToken) { setLoginOpen(true); return; }
+    if (!apiAvailable && !DEMO_MODE) { setScanResult('verify'); flash('La vérification nécessite une connexion au serveur.'); return; }
     if (apiAvailable && authToken) {
       try {
         const response = await fetch(`${API_BASE}/api/tickets/scan`, {
@@ -573,12 +694,14 @@ function App() {
 
   function renderClient() {
     if (selectedEvent && step < 2) {
-      const ticketChoices = selectedEvent.ticketTypes?.length ? selectedEvent.ticketTypes : [{ name: 'Standard', price: selectedEvent.price }, { name: 'VIP', price: selectedEvent.price * 3 }];
+      if (!apiAvailable && !DEMO_MODE) { flash('Le serveur est indisponible. Le mode démo est désactivé.'); return; }
+    const ticketChoices = selectedEvent.ticketTypes?.length ? selectedEvent.ticketTypes : [{ name: 'Standard', price: selectedEvent.price }, { name: 'VIP', price: selectedEvent.price * 3 }];
       const selectedChoice = ticketChoices.find((choice) => choice.name === ticketType) || ticketChoices[0];
       const price = selectedChoice.price;
       return <main className="main narrow">
         <button className="back-link" onClick={() => { setSelectedEvent(null); setStep(0); }}><ArrowLeft size={18} /> Retour aux événements</button>
-        <div className="event-hero" style={{ '--art': selectedEvent.color } as React.CSSProperties}><span className="art-symbol">{selectedEvent.art}</span><span className="category">{selectedEvent.category}</span></div>
+        <div className="event-hero" style={{ '--art': selectedEvent.color } as React.CSSProperties}>{(selectedEvent.photos?.[0] || selectedEvent.coverUrl) && <img className="event-cover-image" src={selectedEvent.photos?.[0] || selectedEvent.coverUrl || ''} alt={`Photo de ${selectedEvent.title}`}/>}<span className="art-symbol">{selectedEvent.art}</span><span className="category">{selectedEvent.category}</span></div>
+        {selectedEvent.photos && selectedEvent.photos.length > 1 && <div className="event-photo-gallery" aria-label="Photos de l’événement">{selectedEvent.photos.slice(1).map((photo, index) => <img key={`${index}-${photo.slice(0, 32)}`} src={photo} alt={`${selectedEvent.title}, photo ${index + 2}`}/>)}</div>}
         <div className="detail-heading"><div><p className="eyebrow">À KINSHASA</p><h1>{selectedEvent.title}</h1></div><span className="live-dot" /></div>
         <div className="detail-facts"><div><CalendarDays size={18}/><span>{selectedEvent.date}</span></div><div><MapPin size={18}/><span>{selectedEvent.location}</span></div></div>
         {step === 0 && selectedEvent.services?.length ? <section className="purchase-box"><div><strong>Services disponibles</strong><p>Tu peux les acheter séparément avec tes E-Bucks.</p></div>{selectedEvent.services.map((service) => <div className="summary-line" key={service.id || service.name}><span>{service.name}</span><button className="small-action" disabled={commerceBusy === (service.id || service.name)} onClick={() => void buyEventService(service)}>{commerceBusy === (service.id || service.name) ? 'Paiement…' : `Acheter · ${money(service.price)} FC`}</button></div>)}</section> : null}
@@ -591,18 +714,18 @@ function App() {
     if (step === 2 && ticket) return <main className="main narrow"><div className="success-mark"><Check size={26}/></div><p className="eyebrow centered">C’EST FAIT !</p><h1 className="centered">Ton billet est prêt</h1><p className="centered muted">Garde ce QR pour entrer à l’événement.</p><TicketCard ticket={ticket} event={eventItems.find((item) => item.id === ticket.eventId)} onBack={() => { setSelectedEvent(null); setStep(0); setTab('tickets'); }}/></main>;
     if (tab === 'tickets') return <main className="main"><PageHeading eyebrow="TON ESPACE" title="Mes billets" description="Tes billets sont gardés ici, même sans Internet."/>{tickets.length ? <div className="tickets-list">{tickets.map((item) => <TicketCard key={item.id} ticket={item} event={eventItems.find((event) => event.id === item.eventId)} onRefund={!item.used ? () => void refundTicket(item) : undefined}/>)}</div> : <EmptyState icon={<Ticket/>} title="Pas encore de billet" text="Choisis un événement et ton billet apparaîtra ici." action="Voir les événements" onClick={() => setTab('events')}/>}</main>;
     if (tab === 'invitations') return <main className="main"><PageHeading eyebrow="TON ESPACE" title="Invitations" description="Entre un code reçu pour obtenir ton billet offert."/><div className="purchase-box"><label className="field-label">Code d’invitation<input value={invitationCode} onChange={(event) => setInvitationCode(event.target.value)} placeholder="Colle le code ici" autoComplete="off"/></label><button className="button primary full" disabled={commerceBusy === 'invitation'} onClick={() => void claimInvitation()}>{commerceBusy === 'invitation' ? 'Vérification…' : 'Utiliser le code'}</button></div>{invitations.length ? invitations.map((invite) => <div className="list-card" key={invite.id}><div className="transaction-icon"><Ticket size={18}/></div><div className="transaction-copy"><b>{invite.event.name}</b><small>{new Date(invite.event.startsAt).toLocaleString('fr-CD')} · {invite.ticket ? 'Billet obtenu' : 'Invitation disponible'}</small></div>{invite.ticket ? <span className="status-pill">Prêt</span> : <button className="small-action" disabled={commerceBusy === 'invitation'} onClick={() => void claimInvitation(invite.id)}>Accepter</button>}</div>) : <div className="admin-empty">Aucune invitation associée à ton compte. Tu peux saisir un code ci-dessus.</div>}</main>;
-    if (tab === 'wallet') return <main className="main"><PageHeading eyebrow="TON ARGENT" title="Mon argent" description="Ton solde, simplement."/><div className="wallet-card"><div className="wallet-label"><Wallet size={18}/> MON SOLDE</div><div className="wallet-value">{money(balance)} <span>E‑Bucks</span></div><p>1 E‑Buck = 1 FC</p><div className="wallet-actions"><button className="button light" disabled={commerceBusy === 'topup'} onClick={() => void topUpDemoWallet()}>{commerceBusy === 'topup' ? 'Recharge…' : apiAvailable ? 'Ajouter E-Bucks démo' : 'Recharger'}</button><button className="button outline-light" onClick={() => flash('Les retraits Mobile Money seront activés après configuration du service de paiement.')}>Retirer</button></div>{apiAvailable && <p className="demo-callout"><CircleHelp size={17}/> Recharge locale de démonstration, aucun transfert Mobile Money réel.</p>}</div><form className="purchase-box deposit-box" onSubmit={(event) => void startDeposit(event)}><h2>Faire un dépôt</h2><p>Choisis le montant, l’opérateur et le numéro Mobile Money à débiter. Ton portefeuille sera crédité après confirmation du paiement.</p><label className="field-label">Montant en FC<input type="number" min="1000" step="500" value={depositAmount} onChange={(event) => setDepositAmount(event.target.value)} required/></label><label className="field-label">Opérateur<select value={depositOperator} onChange={(event) => setDepositOperator(event.target.value)}><option value="auto">Choisir sur la page sécurisée</option><option value="ORANGE_COD">Orange Money</option><option value="AIRTEL_COD">Airtel Money</option><option value="VODACOM_MPESA_COD">M-Pesa</option></select></label><label className="field-label">Numéro Mobile Money<input type="tel" inputMode="tel" autoComplete="tel" value={depositPhone} onChange={(event) => setDepositPhone(event.target.value)} placeholder="+243 812 345 678" required/></label><button className="button primary full" disabled={commerceBusy === 'deposit'}>{commerceBusy === 'deposit' ? 'Préparation du paiement…' : 'Continuer vers GeniusPay'}</button><div className="demo-callout"><CircleHelp size={17}/> Le dépôt réel sera activé après configuration des identifiants GeniusPay.</div></form><div className="section-title"><h2>Dernières opérations</h2></div>{walletEntries.length ? walletEntries.slice(0,10).map((entry,index) => <div className="list-card" key={`${entry.createdAt}-${index}`}><div className="transaction-icon"><Wallet size={18}/></div><div className="transaction-copy"><b>{entry.note || 'Opération E-Bucks'}</b><small>{new Date(entry.createdAt).toLocaleString('fr-CD')}</small></div><strong className={entry.amountFc >= 0 ? 'amount-plus' : 'amount-minus'}>{entry.amountFc >= 0 ? '+' : '−'} {money(Math.abs(entry.amountFc))} FC</strong></div>) : <div className="admin-empty">Aucune opération pour le moment.</div>}</main>;
+    if (tab === 'wallet') return <main className="main"><PageHeading eyebrow="TON ARGENT" title="Mon argent" description="Ton solde, simplement."/><div className="wallet-card"><div className="wallet-label"><Wallet size={18}/> MON SOLDE</div><div className="wallet-value">{money(balance)} <span>E‑Bucks</span></div><p>1 E‑Buck = 1 FC</p><div className="wallet-actions"><button className="button light" disabled={commerceBusy === 'topup' || (!apiAvailable && !DEMO_MODE)} onClick={() => void topUpDemoWallet()}>{commerceBusy === 'topup' ? 'Recharge…' : apiAvailable ? 'Ajouter E-Bucks démo' : DEMO_MODE ? 'Recharge démo' : 'Hors ligne'}</button><button className="button outline-light" onClick={() => flash('Les retraits Mobile Money seront activés après configuration du service de paiement.')}>Retirer</button></div>{apiAvailable && <p className="demo-callout"><CircleHelp size={17}/> Recharge locale de démonstration, aucun transfert Mobile Money réel.</p>}</div><form className="purchase-box deposit-box" onSubmit={(event) => void startDeposit(event)}><h2>Faire un dépôt</h2><p>Choisis le montant, l’opérateur et le numéro Mobile Money à débiter. Ton portefeuille sera crédité après confirmation du paiement.</p><label className="field-label">Montant en FC<input type="number" min="1000" max="1000000" step="500" value={depositAmount} onChange={(event) => setDepositAmount(event.target.value)} required/></label><label className="field-label">Opérateur<select value={depositOperator} onChange={(event) => setDepositOperator(event.target.value)}><option value="auto">Choisir sur la page sécurisée</option><option value="ORANGE_COD">Orange Money</option><option value="AIRTEL_COD">Airtel Money</option><option value="VODACOM_MPESA_COD">M-Pesa</option></select></label><label className="field-label">Numéro Mobile Money<input type="tel" inputMode="tel" autoComplete="tel" value={depositPhone} onChange={(event) => setDepositPhone(event.target.value)} placeholder="+243 812 345 678" required/></label><button className="button primary full" disabled={commerceBusy === 'deposit'}>{commerceBusy === 'deposit' ? 'Préparation du paiement…' : 'Continuer vers GeniusPay'}</button><div className="demo-callout"><CircleHelp size={17}/> Ton portefeuille est crédité uniquement après confirmation du paiement par GeniusPay.</div></form><div className="section-title"><h2>Dernières opérations</h2></div>{walletEntries.length ? walletEntries.slice(0,10).map((entry,index) => <div className="list-card" key={`${entry.createdAt}-${index}`}><div className="transaction-icon"><Wallet size={18}/></div><div className="transaction-copy"><b>{entry.note || 'Opération E-Bucks'}</b><small>{new Date(entry.createdAt).toLocaleString('fr-CD')}</small></div><strong className={entry.amountFc >= 0 ? 'amount-plus' : 'amount-minus'}>{entry.amountFc >= 0 ? '+' : '−'} {money(Math.abs(entry.amountFc))} FC</strong></div>) : <div className="admin-empty">Aucune opération pour le moment.</div>}</main>;
     return <main className="main"><div className="welcome-row"><div><p className="eyebrow">KINSHASA, RDC</p><h1>Qu’est-ce qu’on<br/>fait aujourd’hui ?</h1></div><span className="avatar">M</span></div><div className="search-strip"><span className="search-dot"/> <span>Des bons moments, près de toi</span></div><div className="section-title"><div><p className="eyebrow">À NE PAS MANQUER</p><h2>Événements</h2></div><button className="icon-button" aria-label="Tous les événements"><ArrowRight size={19}/></button></div>{eventItems.length ? <div className="event-grid">{eventItems.map((event) => <EventCard key={event.id} event={event} onClick={() => { setSelectedEvent(event); setTicketType(event.ticketTypes?.[0]?.name || 'Standard'); setStep(0); }}/>)}</div> : <EmptyState icon={<CalendarDays/>} title="Pas encore d’événement" text="Reviens bientôt pour découvrir les prochains événements." action="Actualiser" onClick={() => window.location.reload()}/>}<div className="small-note"><ShieldCheck size={16}/> Billets sécurisés · Paiement simple</div></main>;
   }
 
   function renderOrganizer() {
     if (step > 0) return <main className="main narrow"><button className="back-link" onClick={() => setStep(step - 1)}><ArrowLeft size={18}/> Retour</button><div className="step-indicator">ÉTAPE {step} SUR 5 <div><i style={{ width: `${step * 20}%` }}/></div></div>
-      {step === 1 && <><PageHeading eyebrow="TON ÉVÉNEMENT" title="Comment s’appelle-t-il ?" description="On commence par les informations principales."/><label className="field-label">Nom de l’événement<input value={eventName} onChange={(event) => setEventName(event.target.value)} placeholder="Ex. Soirée de Kinshasa"/></label><button className="upload-box" onClick={() => flash('Ajout d’affiche disponible après connexion au stockage.')}>＋ Ajouter une affiche <small>JPG ou PNG</small></button></>}
+      {step === 1 && <><PageHeading eyebrow="TON ÉVÉNEMENT" title="Comment s’appelle-t-il ?" description="On commence par les informations principales."/><label className="field-label">Nom de l’événement<input value={eventName} onChange={(event) => setEventName(event.target.value)} placeholder="Ex. Soirée de Kinshasa"/></label><label className="upload-box photo-picker">＋ Ajouter des photos <small>JPG, PNG ou WebP · 4 maximum</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={async (change) => { const files = Array.from(change.target.files || []).slice(0, 4); const totalSelected = change.target.files?.length || 0; change.target.value = ''; if (!files.length) return; if (totalSelected > 4) flash('Tu peux ajouter au maximum 4 photos.'); try { setEventPhotos(await Promise.all(files.map(compressEventPhoto))); } catch (error) { flash(error instanceof Error ? error.message : 'Impossible de traiter les photos.'); } }}/></label>{eventPhotos.length > 0 && <div className="event-photo-picker-grid">{eventPhotos.map((photo, index) => <div className="event-photo-preview" key={index}><img src={photo} alt={`Aperçu de la photo ${index + 1}`}/><button type="button" aria-label={`Retirer la photo ${index + 1}`} onClick={() => setEventPhotos((current) => current.filter((_, photoIndex) => photoIndex !== index))}>×</button></div>)}</div>}</>}
       {step === 2 && <><PageHeading eyebrow="DATE ET LIEU" title="Où et quand ?" description="Les invités verront ces informations."/><label className="field-label">Date<input type="date" value={eventDate} onChange={(event) => setEventDate(event.target.value)}/></label><label className="field-label">Heure<input type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)}/></label><label className="field-label">Lieu<input value={eventVenue} onChange={(event) => setEventVenue(event.target.value)} placeholder="Ex. Gombe, Kinshasa"/></label></>}
       {step === 3 && <><PageHeading eyebrow="BILLETS" title="Choisis ton prix" description="Tu pourras ajouter d’autres billets ensuite."/><label className="field-label">Nom du billet<input value="Standard" readOnly/></label><label className="field-label">Prix en FC<input type="number" min="0" value={ticketPriceFc} onChange={(event) => setTicketPriceFc(event.target.value)} placeholder="5000"/></label><label className="field-label">Nombre de places<input type="number" min="1" value={ticketQuantity} onChange={(event) => setTicketQuantity(event.target.value)} placeholder="100"/></label></>}
       {step === 4 && <><PageHeading eyebrow="SERVICES" title="Un petit plus ?" description="Propose un service optionnel à réserver avec l’événement."/><label className="field-label">Nom du service<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} placeholder="Ex. Repas, parking ou boisson" maxLength={80}/></label>{serviceName.trim() && <label className="field-label">Prix en FC<input type="number" min="0" value={servicePriceFc} onChange={(event) => setServicePriceFc(event.target.value)} placeholder="5000"/></label>}<p className="muted">Tu peux laisser ces champs vides pour passer cette étape.</p></>}
-      {step === 5 && <><PageHeading eyebrow="STANDS NUMÉRIQUES" title="Ajoute les stands de l’événement" description="Chaque stand aura une page publique et un lien privé pour que son gérant ajoute ses articles et son menu."/><label className="field-label">Noms des stands<input value={standNames} onChange={(event) => setStandNames(event.target.value)} placeholder="Ex. Chez Mama K, Grill Congo" maxLength={500}/></label><p className="muted">Sépare les noms par des virgules. Tu recevras un lien de gestion privé pour chaque stand.</p></>}
-      {step === 6 ? <><div className="success-mark"><Check size={26}/></div><PageHeading eyebrow="RÉCAPITULATIF" title="Prêt à envoyer ?" description={`${eventName || 'Ton événement'} · ${serviceName.trim() ? `${serviceName.trim()} à ${money(Number(servicePriceFc) || 0)} FC · ` : ''}${standNames.trim() ? `${standNames.split(',').filter((name) => name.trim()).length} stand(s) numérique(s) · ` : ''}validation par my.event avant publication.`}/><div className="demo-callout"><ShieldCheck size={17}/> Ton événement sera vérifié avant d’être visible.</div></> : null}
+      {step === 5 && <><PageHeading eyebrow="STANDS NUMÉRIQUES" title="Ajoute les stands de l’événement" description="Chaque stand aura une page publique et un lien privé pour que son gérant ajoute ses articles et son menu."/><label className="field-label">Noms des stands<input value={standNames} onChange={(event) => setStandNames(event.target.value)} placeholder="Ex. Chez Mama K, Grill Congo" maxLength={500}/></label><p className="muted">Sépare les noms par des virgules. Tu recevras un lien privé à transmettre à chaque gérant de stand.</p><label className="field-label">E-mails des contrôleurs de billets<input type="text" inputMode="email" value={controllerEmails} onChange={(event) => setControllerEmails(event.target.value)} placeholder="controleur@exemple.com, autre@exemple.com" maxLength={500}/></label><p className="muted">Les contrôleurs doivent d’abord créer leur compte my.event. Sépare leurs e-mails par des virgules.</p></>}
+      {step === 6 ? <><div className="success-mark"><Check size={26}/></div><PageHeading eyebrow="RÉCAPITULATIF" title="Prêt à envoyer ?" description={`${eventName || 'Ton événement'} · ${serviceName.trim() ? `${serviceName.trim()} à ${money(Number(servicePriceFc) || 0)} FC · ` : ''}${standNames.trim() ? `${standNames.split(',').filter((name) => name.trim()).length} stand(s) numérique(s) · ` : ''}validation par my.event avant publication.`}/><div className="demo-callout"><ShieldCheck size={17}/> Ton événement sera vérifié avant d’être visible.</div><section className="contact-organizer"><b>Une question avant la validation ?</b><span>Contacte l’équipe my.event :</span><div><a href={`tel:${ORGANIZER_PHONE}`}>+243 974 151 873</a><a href={`mailto:${ORGANIZER_EMAIL}`}>{ORGANIZER_EMAIL}</a></div></section></> : null}
       {step < 6 && <button className="button primary full step-next" onClick={() => { if (step === 4 && serviceName.trim() && !servicePriceFc.trim()) { flash('Indique le prix du service ou retire son nom.'); return; } setStep(step + 1); }}>Continuer <ArrowRight size={18}/></button>}{step === 6 && <button className="button primary full step-next" disabled={submittingEvent} onClick={() => void submitOrganizerEvent()}>{submittingEvent ? 'Envoi…' : 'Envoyer pour validation'} {!submittingEvent && <Check size={18}/>}</button>}
     </main>;
     if (tab === 'sales') {
@@ -632,7 +755,7 @@ function App() {
     return <main className="main"><PageHeading eyebrow="ADMINISTRATION" title={active} description="Tout est rangé au même endroit."/><div className="admin-tabs">{adminTabs.map((item) => <button key={item.id} className={tab === item.id ? 'selected' : ''} onClick={() => setTab(item.id)}>{item.label}</button>)}</div>
       {tab === 'admin-events' && <>
         <div className="admin-summary"><b>À vérifier</b><strong>{authToken ? `${managedEvents.length} événement${managedEvents.length === 1 ? '' : 's'}` : '3 événements'}</strong><small>{authToken ? 'Événements envoyés par les organisateurs.' : 'Données de démonstration.'}</small></div>
-        {authToken ? (managedEvents.length ? managedEvents.map((event) => <div className="list-card admin-record" key={event.id}><div className="transaction-icon"><CalendarDays size={18}/></div><div className="transaction-copy"><b>{event.name}</b><small>{new Date(event.startsAt).toLocaleString('fr-FR')} · {event.venue}<br/>Organisateur : {event.organizer.email || event.organizer.phone || 'Compte e-mail'}</small></div><div className="admin-actions"><button className="small-action" disabled={adminBusyId === event.id} onClick={() => void reviewAdminEvent(event.id, 'approve')}>Approuver</button><button className="small-action secondary-action" disabled={adminBusyId === event.id} onClick={() => void reviewAdminEvent(event.id, 'reject')}>Refuser</button></div></div>) : <div className="admin-empty">Aucun événement en attente de validation.</div>) : eventItems.slice(0,2).map((event) => <div className="list-card" key={event.id}><div className="mini-art" style={{ background: event.color }}>{event.art}</div><div className="transaction-copy"><b>{event.title}</b><small>{event.date} · Démonstration</small></div><button className="small-action" onClick={() => flash(`${event.title} approuvé en démonstration.`)}>Vérifier</button></div>)}
+        {authToken ? (managedEvents.length ? managedEvents.map((event) => <div className="list-card admin-record" key={event.id}>{(event.photos?.[0] || event.coverUrl) ? <img className="admin-event-photo" src={event.photos?.[0] || event.coverUrl || ''} alt={`Photo de ${event.name}`}/> : <div className="transaction-icon"><CalendarDays size={18}/></div>}<div className="transaction-copy"><b>{event.name}</b><small>{new Date(event.startsAt).toLocaleString('fr-FR')} · {event.venue}<br/>Organisateur : {event.organizer.email || event.organizer.phone || 'Compte e-mail'}</small></div><div className="admin-actions"><button className="small-action" disabled={adminBusyId === event.id} onClick={() => void reviewAdminEvent(event.id, 'approve')}>Approuver</button><button className="small-action secondary-action" disabled={adminBusyId === event.id} onClick={() => void reviewAdminEvent(event.id, 'reject')}>Refuser</button></div></div>) : <div className="admin-empty">Aucun événement en attente de validation.</div>) : eventItems.slice(0,2).map((event) => <div className="list-card" key={event.id}><div className="mini-art" style={{ background: event.color }}>{event.art}</div><div className="transaction-copy"><b>{event.title}</b><small>{event.date} · Démonstration</small></div><button className="small-action" onClick={() => flash(`${event.title} approuvé en démonstration.`)}>Vérifier</button></div>)}
       </>}
       {tab === 'admin-users' && <>
         {!authToken && <div className="demo-callout"><CircleHelp size={17}/> Connecte-toi avec un compte administrateur pour gérer les utilisateurs.</div>}
@@ -653,14 +776,15 @@ function App() {
   };
 
   const standSlug = new URLSearchParams(window.location.search).get('stand');
-  if (standSlug) return <StandPortal slug={standSlug}/>;
+  if (standSlug && authToken) return <StandPortal slug={standSlug}/>;
 
-  return <div className="app-shell"><header className="topbar"><button className="brand-button" onClick={() => { setSelectedEvent(null); setStep(0); setTab(defaultTab(role)); }}><BrandMark/><span>my<span className="brand-dot">.</span>event</span></button><div className="top-actions"><span className={`connection-pill ${apiAvailable ? 'live-mode' : 'demo-mode'}`}>{apiAvailable ? 'EN LIGNE' : 'MODE DÉMO'}</span><button className="role-switch" onClick={() => setShowRoles(!showRoles)}>{roleNames[role]} <ChevronDown size={16}/></button>{showRoles && <div className="role-menu">{(Object.keys(roleNames) as Role[]).filter((key) => !authToken || authRoles.includes(toApiRole(key))).map((key) => <button key={key} onClick={() => switchRole(key)} className={role === key ? 'active' : ''}>{roleNames[key]}</button>)}</div>}<button className="avatar top-avatar" aria-label={authToken ? 'Se déconnecter' : 'Se connecter'} onClick={() => { if (authToken) { localStorage.removeItem('my-event-token'); setAuthToken(''); setAuthRoles([]); setRole('client'); setTab('events'); flash('Tu es déconnecté.'); } else setLoginOpen(true); }}>{authToken ? '✓' : 'M'}</button></div></header>
+  return <div className="app-shell"><header className="topbar"><button className="brand-button" onClick={() => { setSelectedEvent(null); setStep(0); setTab(defaultTab(role)); }}><BrandMark/><span>my<span className="brand-dot">.</span>event</span></button><div className="top-actions">{DEMO_MODE && !apiAvailable && <span className="connection-pill demo-mode">MODE DÉMO</span>}<button className="role-switch" onClick={() => setShowRoles(!showRoles)}>{roleNames[role]} <ChevronDown size={16}/></button>{showRoles && <div className="role-menu">{(Object.keys(roleNames) as Role[]).filter((key) => !authToken || authRoles.includes(toApiRole(key)) || (key === 'organizer' && authRoles.includes('USER')) || (key === 'client' && authRoles.includes('USER'))).map((key) => <button key={key} onClick={() => switchRole(key)} className={role === key ? 'active' : ''}>{roleNames[key]}</button>)}</div>}<button className="avatar top-avatar" aria-label={authToken ? 'Se déconnecter' : 'Se connecter'} onClick={() => { if (authToken) { localStorage.removeItem('my-event-token'); setAuthToken(''); setAuthRoles([]); setRole('client'); setTab('events'); flash('Tu es déconnecté.'); } else setLoginOpen(true); }}>{authToken ? '✓' : 'M'}</button></div></header>
+    {!isOnline && <div className="offline-banner" role="status">Hors ligne · les événements et billets enregistrés restent disponibles. Les paiements et validations sont suspendus.</div>}
     {renderContent()}
     <footer className="app-footer">by <strong>ThomasCorp</strong></footer>
     {role !== 'controller' && <nav className={`bottom-nav ${role === 'admin' ? 'admin-nav' : ''}`}>{role === 'admin' ? <div className="nav-hint">Administration</div> : navs[role].map((item) => <button key={item.id} className={tab === item.id || (item.id === 'my-event' && !['sales','wallet'].includes(tab)) || (item.id === 'stand' && ['scan-payment'].includes(tab)) ? 'active' : ''} onClick={() => { setTab(item.id); setSelectedEvent(null); setStep(0); }}><span>{item.icon}</span><small>{item.label}</small></button>)}</nav>}
     {notice && <div className="toast"><Check size={16}/>{notice}</div>}
-    {loginOpen && <div className="login-overlay"><section className="login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title"><button className="dialog-close" aria-label="Fermer" onClick={() => { setLoginOpen(false); setLoginMessage(''); }}><X size={19}/></button><div className="login-icon"><BrandMark/></div><p className="eyebrow">CONNEXION SIMPLE</p><h2 id="login-title">{loginStage === 'email' ? 'Ton adresse e-mail' : 'Entre ton code'}</h2><p className="muted">{loginStage === 'email' ? 'On t’envoie un code de connexion par e-mail.' : `Code envoyé à ${loginEmail}`}</p>{loginStage === 'email' ? <form onSubmit={requestLoginCode}><label className="field-label">Adresse e-mail<input autoFocus type="email" inputMode="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="toi@exemple.com" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Envoi…' : 'Recevoir mon code'}</button></form> : <form onSubmit={verifyLoginCode}><label className="field-label">Code à 6 chiffres<input autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, '').slice(0,6))} placeholder="000000" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Vérification…' : 'Me connecter'}</button><button className="text-button full" type="button" onClick={() => { setLoginStage('email'); setLoginCode(''); setLoginMessage(''); }}><ArrowLeft size={15}/> Changer d’adresse e-mail</button></form>}{loginMessage && <div className="login-message">{loginMessage}</div>}</section></div>}
+    {loginOpen && <div className="login-overlay"><section className="login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title">{loginStage !== 'password' && <button className="dialog-close" aria-label="Fermer la connexion" title="Revenir à l’écran principal" onClick={() => { setLoginOpen(false); setLoginMessage(''); }}><X size={19}/></button>}<div className="login-icon"><BrandMark/></div><p className="eyebrow">COMPTE MY.EVENT</p><h2 id="login-title">{loginStage === 'password' ? 'Choisis ton mot de passe' : loginStage === 'code' ? 'Vérifier ton e-mail' : loginMode === 'register' ? 'Créer un compte' : loginMode === 'password' ? 'Se connecter' : 'Recevoir un code'}</h2><p className="muted">{loginStage === 'password' ? 'Ton adresse est vérifiée. Définis maintenant ton mot de passe de connexion.' : loginStage === 'code' ? `Code envoyé à ${loginEmail}` : loginMode === 'register' ? 'Commence par ton nom et ton e-mail. Après vérification, tu choisiras ton mot de passe de connexion.' : loginMode === 'password' ? 'Connecte-toi avec l’adresse e-mail et le mot de passe de ton compte.' : 'Nous t’enverrons un code à 6 chiffres pour vérifier ton adresse e-mail.'}</p>{loginStage === 'form' ? <><div className="login-modes"><button type="button" className={loginMode === 'register' ? 'active' : ''} onClick={() => { setLoginMode('register'); setLoginMessage(''); }}>Créer un compte</button><button type="button" className={loginMode === 'password' ? 'active' : ''} onClick={() => { setLoginMode('password'); setLoginMessage(''); }}>Connexion</button></div>{loginMode === 'password' ? <form onSubmit={loginWithPassword}><label className="field-label">Adresse e-mail<input autoFocus type="email" inputMode="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="toi@exemple.com" required/></label><label className="field-label">Mot de passe<input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Ton mot de passe" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Connexion…' : 'Se connecter'}</button><button className="text-button full" type="button" onClick={() => { setLoginMode('code'); setLoginMessage(''); }}>Recevoir un code par e-mail</button></form> : <form onSubmit={requestLoginCode}>{loginMode === 'register' && <label className="field-label">Nom affiché<input autoFocus autoComplete="name" maxLength={80} value={loginName} onChange={(event) => setLoginName(event.target.value)} placeholder="Ton nom" required/></label>}<label className="field-label">Adresse e-mail<input autoFocus={loginMode !== 'register'} type="email" inputMode="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="toi@exemple.com" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Envoi…' : loginMode === 'register' ? 'Vérifier mon adresse e-mail' : 'Recevoir un code par e-mail'}</button></form>}</> : loginStage === 'code' ? <form onSubmit={verifyLoginCode}><label className="field-label">Code à 6 chiffres<input autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, '').slice(0,6))} placeholder="000000" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Vérification…' : loginMode === 'register' ? 'Vérifier mon adresse' : 'Vérifier et me connecter'}</button><button className="text-button full" type="button" onClick={() => { setLoginStage('form'); setLoginCode(''); setLoginMessage(''); }}>Changer les informations</button></form> : <form onSubmit={saveLoginPassword}><label className="field-label">Mot de passe de connexion<input autoFocus type="password" autoComplete="new-password" minLength={8} maxLength={128} value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="8 caractères minimum" required/></label><label className="field-label">Confirmer le mot de passe<input type="password" autoComplete="new-password" minLength={8} maxLength={128} value={loginPasswordConfirm} onChange={(event) => setLoginPasswordConfirm(event.target.value)} placeholder="Répète ton mot de passe" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Enregistrement…' : 'Créer mon compte'}</button></form>}{loginMessage && <div className="login-message">{loginMessage}</div>}</section></div>}
     <button className="help-button" onClick={() => flash('Besoin d’aide ? Bientôt disponible.') } aria-label="Aide"><CircleHelp size={19}/></button>
     {showMenu && <button className="modal-scrim" onClick={() => setShowMenu(false)} aria-label="Fermer le menu"/>}
   </div>;
@@ -672,7 +796,7 @@ function toUiRole(role: string): Role | undefined { return ({ USER: 'client', OR
 
 function BrandMark() { return <span className="brand-mark"><i/><i/><i/><i/></span>; }
 function PageHeading({eyebrow,title,description}:{eyebrow:string;title:string;description?:string}) { return <div className="page-heading"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1>{description && <p className="muted">{description}</p>}</div>; }
-function EventCard({event,onClick}:{event:EventItem;onClick:()=>void}) { return <article className="event-card"><button className="event-art" onClick={onClick} style={{ '--art': event.color } as React.CSSProperties}><span className="art-spark">{event.art}</span><span className="category">{event.category}</span><span className="art-copy">{event.attendees}</span></button><div className="event-card-copy"><h3>{event.title}</h3><p><CalendarDays size={14}/>{event.date}</p><p><MapPin size={14}/>{event.location}</p><div className="event-card-bottom"><span>Dès <b>{money(event.price)} FC</b></span><button onClick={onClick} aria-label={`Voir ${event.title}`}><ArrowRight size={17}/></button></div></div></article>; }
+function EventCard({event,onClick}:{event:EventItem;onClick:()=>void}) { return <article className="event-card"><button className="event-art" onClick={onClick} style={{ '--art': event.color } as React.CSSProperties}>{(event.photos?.[0] || event.coverUrl) && <img className="event-cover-image" src={event.photos?.[0] || event.coverUrl || ''} alt=""/>}<span className="art-spark">{event.art}</span><span className="category">{event.category}</span><span className="art-copy">{event.attendees}</span></button><div className="event-card-copy"><h3>{event.title}</h3><p><CalendarDays size={14}/>{event.date}</p><p><MapPin size={14}/>{event.location}</p><div className="event-card-bottom"><span>Dès <b>{money(event.price)} FC</b></span><button onClick={onClick} aria-label={`Voir ${event.title}`}><ArrowRight size={17}/></button></div></div></article>; }
 function TicketCard({ticket,event,onBack,onRefund}:{ticket:TicketItem;event?:EventItem;onBack?:()=>void;onRefund?:()=>void}) { const refunded = ticket.status === 'REFUNDED'; return <div className="ticket-card"><div className="ticket-card-top"><div><span className="category ticket-category">BILLET {ticket.type.toUpperCase()}</span><h2>{event?.title || ticket.eventTitle || 'Événement my.event'}</h2><p>{event?.date || ticket.eventDate || 'Date à confirmer'}</p></div><span className="ticket-status">{refunded ? <X size={13}/> : ticket.used ? <X size={13}/> : <Check size={13}/>} {refunded ? 'Remboursé' : ticket.used ? 'Déjà utilisé' : 'Valide'}</span></div>{refunded ? <div className="qr-panel"><small>Ce billet ne peut plus servir à l’entrée.</small></div> : <div className="qr-panel"><QrCode value={ticket.qrCode || ticket.id}/><small>{ticket.id}</small></div>}<div className="ticket-card-bottom"><span>{event?.location || ticket.location || 'Kinshasa'}</span><b>{money(ticket.price)} FC</b></div>{onRefund && <button className="text-button full" onClick={onRefund}>Demander un remboursement</button>}{onBack && <button className="button primary full ticket-back" onClick={onBack}>Voir mes billets</button>}<div className="demo-stamp">{ticket.id.startsWith('ME-') ? 'DÉMONSTRATION' : 'BILLET SÉCURISÉ'}</div></div>; }
 function QrCode({value}:{value:string}) { const modules = useMemo(() => makeTicketQr(value), [value]); const size = modules.length; const path = modules.flatMap((row,y) => row.flatMap((dark,x) => dark ? [`M${x+4} ${y+4}h1v1h-1z`] : [])).join(''); return <svg className="qr-code" role="img" aria-label="QR du billet" viewBox={`0 0 ${size+8} ${size+8}`}><rect width={size+8} height={size+8} fill="white"/><path d={path} fill="#11131a"/></svg>; }
 function QrScanner({onCode,onCancel}:{onCode:(code:string)=>void;onCancel:()=>void}) {

@@ -11,7 +11,7 @@ type StandData = {
   items: Array<{ id: string; name: string; description: string | null; priceFc: number; imageUrl: string | null; isAvailable?: boolean }>;
 };
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3000').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3000')).replace(/\/$/, '');
 const formatPrice = (value: number) => new Intl.NumberFormat('fr-FR').format(value);
 
 export function StandPortal({ slug }: { slug: string }) {

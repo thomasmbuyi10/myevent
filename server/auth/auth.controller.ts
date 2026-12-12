@@ -14,8 +14,21 @@ export class AuthController {
 
   @Post('verify-code')
   @HttpCode(200)
-  verifyCode(@Body() body: { email?: string; code?: string }) {
-    return this.auth.verifyCode(body.email || '', body.code || '');
+  verifyCode(@Body() body: { email?: string; code?: string; displayName?: string; password?: string }) {
+    return this.auth.verifyCode(body.email || '', body.code || '', body.displayName || body.password ? { displayName: body.displayName, password: body.password } : undefined);
+  }
+
+  @Post('login-password')
+  @HttpCode(200)
+  loginWithPassword(@Body() body: { email?: string; password?: string }) {
+    return this.auth.loginWithPassword(body.email || '', body.password || '');
+  }
+
+  @Post('set-password')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  setPassword(@Req() request: AuthenticatedRequest, @Body() body: { password?: string }) {
+    return this.auth.setPassword(request.user.sub, body.password || '');
   }
 
   @Get('me')

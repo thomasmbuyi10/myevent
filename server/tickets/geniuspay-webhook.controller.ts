@@ -1,4 +1,4 @@
-import { Controller, Inject, Post, Req } from '@nestjs/common';
+import { Controller, HttpCode, HttpStatus, Inject, Post, Req } from '@nestjs/common';
 import { TicketsService } from './tickets.service';
 
 type RawWebhookRequest = {
@@ -11,11 +11,14 @@ export class GeniusPayWebhookController {
   constructor(@Inject(TicketsService) private readonly tickets: TicketsService) {}
 
   @Post()
+  @HttpCode(HttpStatus.OK)
   handle(@Req() request: RawWebhookRequest) {
     return this.tickets.handleGeniusPayWebhook(
       request.rawBody,
       this.header(request, 'x-webhook-signature'),
       this.header(request, 'x-webhook-timestamp'),
+      this.header(request, 'x-webhook-environment'),
+      this.header(request, 'x-webhook-event'),
     );
   }
 

@@ -11,7 +11,7 @@ export class OrganizerStandsController {
   constructor(@Inject(StandsService) private readonly stands: StandsService) {}
 
   @Post()
-  @Roles(Role.ORGANIZER, Role.ADMIN)
+  @Roles(Role.USER, Role.ORGANIZER, Role.ADMIN)
   create(@Req() request: AuthenticatedRequest, @Param('eventId') eventId: string, @Body() body: { names?: string[] }) {
     return this.stands.createForEvent(request.user.sub, eventId, body);
   }

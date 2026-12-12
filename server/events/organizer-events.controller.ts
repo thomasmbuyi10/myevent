@@ -7,9 +7,14 @@ import { EventsService, type EventDraftInput } from './events.service';
 
 @Controller('organizer/events')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ORGANIZER)
+@Roles(Role.USER, Role.ORGANIZER, Role.ADMIN)
 export class OrganizerEventsController {
   constructor(@Inject(EventsService) private readonly events: EventsService) {}
+
+  @Post(':id/staff')
+  assignStaff(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: { email?: string; role?: Role }) {
+    return this.events.assignStaff(request.user.sub, id, body.email || '', body.role || Role.CONTROLLER);
+  }
 
   @Get()
   listMine(@Req() request: AuthenticatedRequest) {

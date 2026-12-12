@@ -13,6 +13,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
+    "storage:migrate-event-photos": "node --env-file=.env --import tsx server/storage/migrate-event-photos.ts",
     "android:add": "cap add android",
     "android:sync": "npm run build && cap sync android"
   },

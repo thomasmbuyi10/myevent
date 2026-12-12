@@ -15,7 +15,8 @@ export class StandsService {
     const names = (input.names || []).map((name) => name.trim()).filter(Boolean);
     if (names.length > 8 || names.some((name) => name.length > 60)) throw new BadRequestException('Ajoute jusqu’à 8 stands, avec un nom de 60 caractères maximum.');
 
-    const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || 'http://localhost:5173').replace(/\/$/, '');
+    const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+    const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || (vercelHost ? 'https://' + vercelHost : 'http://localhost:5173')).replace(/\/$/, '');
     const results = [];
     for (const name of names) {
       const token = randomBytes(32).toString('base64url');

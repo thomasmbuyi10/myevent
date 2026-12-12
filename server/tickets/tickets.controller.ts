@@ -53,7 +53,6 @@ export class TicketsController {
   }
 
   @Post('tickets/scan')
-  @Roles(Role.CONTROLLER, Role.ADMIN)
   scan(@Req() request: AuthenticatedRequest, @Body() body: { code?: string; eventId?: string }) {
     return this.tickets.scan(request.user.sub, body.code || '', body.eventId);
   }

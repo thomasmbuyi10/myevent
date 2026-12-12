@@ -1,4 +1,4 @@
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { HttpException, HttpStatus, Inject, Injectable, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Role } from '@prisma/client';
@@ -60,8 +60,13 @@ export class AuthService {
     return { message: 'Code envoyé par e-mail.' };
   }
 
-  async verifyCode(inputEmail: string, inputCode: string) {
+  async verifyCode(inputEmail: string, inputCode: string, profile?: { displayName?: string; password?: string }) {
     const email = this.normalizeEmail(inputEmail);
+    const displayName = profile?.displayName?.trim();
+    const password = profile?.password;
+    if (password && !displayName) throw new UnauthorizedException('Un nom est nécessaire pour créer le compte.');
+    if (displayName && (displayName.length < 2 || displayName.length > 80)) throw new UnauthorizedException('Le nom doit contenir entre 2 et 80 caractères.');
+    if (password && (password.length < 8 || password.length > 128)) throw new UnauthorizedException('Le mot de passe doit contenir entre 8 et 128 caractères.');
     if (!/^\d{6}$/.test(inputCode)) throw new UnauthorizedException('Code incorrect ou expiré.');
     const challenge = await this.prisma.otpChallenge.findFirst({
       where: { email, consumedAt: null },
@@ -79,22 +84,50 @@ export class AuthService {
       throw new UnauthorizedException('Code incorrect ou expiré.');
     }
 
+    const existingAccount = await this.prisma.user.findUnique({ where: { email }, select: { passwordHash: true } });
+    if (profile?.displayName && existingAccount?.passwordHash) throw new UnauthorizedException('Ce compte existe déjà. Connecte-toi avec ton mot de passe.');
+    const passwordHash = password ? this.hashPassword(password) : undefined;
     const user = await this.prisma.$transaction(async (tx) => {
       await tx.otpChallenge.update({ where: { id: challenge.id }, data: { consumedAt: now } });
       const account = await tx.user.upsert({
         where: { email },
-        create: { email, roles: { create: { role: Role.USER } }, wallet: { create: {} } },
-        update: {},
+        create: { email, ...(displayName ? { displayName } : {}), ...(passwordHash ? { passwordHash } : {}), roles: { create: { role: Role.USER } }, wallet: { create: {} } },
+        update: { ...(displayName ? { displayName } : {}), ...(passwordHash ? { passwordHash } : {}) },
         select: { id: true, email: true, phone: true, displayName: true, isActive: true },
       });
       await tx.wallet.upsert({ where: { userId: account.id }, update: {}, create: { userId: account.id } });
       const roles = await tx.roleAssignment.findMany({ where: { userId: account.id }, select: { role: true } });
-      return { ...account, roles: roles.map((item) => item.role) };
+      const staffRoles = await tx.eventStaff.findMany({ where: { userId: account.id }, select: { role: true } });
+      return { ...account, roles: [...new Set([...roles, ...staffRoles].map((item) => item.role))] };
     });
 
     if (!user.isActive) throw new UnauthorizedException('Ce compte est désactivé.');
     const accessToken = await this.jwt.signAsync({ sub: user.id, roles: user.roles });
     return { accessToken, user };
+  }
+
+  async loginWithPassword(inputEmail: string, inputPassword: string) {
+    const email = this.normalizeEmail(inputEmail);
+    if (inputPassword.length < 1 || inputPassword.length > 128) throw new UnauthorizedException('E-mail ou mot de passe incorrect.');
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true, email: true, phone: true, displayName: true, isActive: true, passwordHash: true },
+    });
+    if (!user?.passwordHash || !this.checkPassword(inputPassword, user.passwordHash)) throw new UnauthorizedException('E-mail ou mot de passe incorrect.');
+    if (!user.isActive) throw new UnauthorizedException('Ce compte est désactivé.');
+    const roles = await this.prisma.roleAssignment.findMany({ where: { userId: user.id }, select: { role: true } });
+    const staffRoles = await this.prisma.eventStaff.findMany({ where: { userId: user.id }, select: { role: true } });
+    const account = { id: user.id, email: user.email, phone: user.phone, displayName: user.displayName, roles: [...new Set([...roles, ...staffRoles].map((item) => item.role))] };
+    const accessToken = await this.jwt.signAsync({ sub: user.id, roles: account.roles });
+    return { accessToken, user: account };
+  }
+
+  async setPassword(userId: string, inputPassword: string) {
+    if (inputPassword.length < 8 || inputPassword.length > 128) throw new UnauthorizedException('Le mot de passe doit contenir entre 8 et 128 caractères.');
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, isActive: true } });
+    if (!user || !user.isActive) throw new UnauthorizedException('Session invalide.');
+    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash: this.hashPassword(inputPassword) } });
+    return { message: 'Mot de passe de connexion enregistré.' };
   }
 
   async currentUser(userId: string) {
@@ -103,7 +136,8 @@ export class AuthService {
       select: { id: true, email: true, phone: true, displayName: true, isActive: true, roles: { select: { role: true } } },
     });
     if (!user || !user.isActive) throw new UnauthorizedException('Session invalide.');
-    return { ...user, roles: user.roles.map((item) => item.role) };
+    const staffRoles = await this.prisma.eventStaff.findMany({ where: { userId }, select: { role: true } });
+    return { ...user, roles: [...new Set([...user.roles, ...staffRoles].map((item) => item.role))] };
   }
 
   private normalizeEmail(input: string) {
@@ -117,8 +151,22 @@ export class AuthService {
     return createHmac('sha256', secret).update(`${email}:${code}`).digest('hex');
   }
 
+  private hashPassword(password: string) {
+    const salt = randomBytes(16).toString('hex');
+    const hash = scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${hash}`;
+  }
+
+  private checkPassword(password: string, stored: string) {
+    const [salt, expectedHex] = stored.split(':');
+    if (!salt || !expectedHex || !/^[a-f0-9]{128}$/i.test(expectedHex)) return false;
+    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = scryptSync(password, salt, 64);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+
   private smtpConfigured() {
-    return Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM);
+    return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.SMTP_FROM);
   }
 
   private async hasDebugCode() {
