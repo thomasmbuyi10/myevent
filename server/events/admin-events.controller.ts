@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Inject, Param, Patch, Query, Req, UseGuards } from '@nestjs/common';
 import { EventStatus, Role } from '@prisma/client';
-import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { EventsService } from './events.service.js';
