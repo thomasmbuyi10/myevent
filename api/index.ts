@@ -6,6 +6,11 @@ let application: Promise<NestExpressApplication> | undefined;
 
 export default async function handler(request: IncomingMessage, response: ServerResponse) {
   try {
+    const incomingUrl = new URL(request.url || '/api', 'http://localhost');
+    const apiPath = incomingUrl.searchParams.get('path');
+    incomingUrl.searchParams.delete('path');
+    request.url = `/api${apiPath ? `/${apiPath.replace(/^\/+/, '')}` : ''}${incomingUrl.search}`;
+
     application ??= createApplication();
     const app = await application;
     const expressHandler = app.getHttpAdapter().getInstance() as (
