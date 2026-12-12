@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { createApplication } from '../server/application';
+import { createApplication } from '../server/application.js';
 
 let application: Promise<NestExpressApplication> | undefined;
 

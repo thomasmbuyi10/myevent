@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { EventStatus, Prisma, Role } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
-import { SupabaseStorageService } from '../storage/supabase-storage.service';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { SupabaseStorageService } from '../storage/supabase-storage.service.js';
 
 export type EventDraftInput = {
   name?: string;

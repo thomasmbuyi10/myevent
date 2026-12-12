@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { SupabaseStorageService } from './supabase-storage.service';
+import { SupabaseStorageService } from './supabase-storage.service.js';
 
 const prisma = new PrismaClient();
 const storage = new SupabaseStorageService();

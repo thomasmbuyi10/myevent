@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, NotFoundException, Param } from '@nestjs/common';
-import { EventsService } from './events.service';
+import { EventsService } from './events.service.js';
 
 @Controller('events')
 export class EventsController {

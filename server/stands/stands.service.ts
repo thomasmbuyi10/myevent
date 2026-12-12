@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { EventStatus } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service.js';
 
 @Injectable()
 export class StandsService {
@@ -11,7 +11,7 @@ export class StandsService {
     const event = await this.prisma.event.findUnique({ where: { id: eventId }, select: { id: true, organizerId: true, status: true } });
     if (!event) throw new NotFoundException('Événement introuvable.');
     if (event.organizerId !== organizerId) throw new ForbiddenException('Cet événement appartient à un autre organisateur.');
-    if (event.status !== EventStatus.DRAFT && event.status !== EventStatus.REJECTED) throw new BadRequestException('Ajoute les stands avant l�envoi en validation.');
+    if (event.status !== EventStatus.DRAFT && event.status !== EventStatus.REJECTED) throw new BadRequestException('Ajoute les stands avant l�envoi en validation.');
     const names = (input.names || []).map((name) => name.trim()).filter(Boolean);
     if (names.length > 8 || names.some((name) => name.length > 60)) throw new BadRequestException('Ajoute jusqu’à 8 stands, avec un nom de 60 caractères maximum.');
 

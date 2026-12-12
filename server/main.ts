@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { createApplication } from './application';
+import { createApplication } from './application.js';
 
 async function bootstrap() {
   const app = await createApplication();

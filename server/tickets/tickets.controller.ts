@@ -1,9 +1,9 @@
 import { Body, Controller, Delete, Get, Inject, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { Role } from '@prisma/client';
-import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { Roles } from '../auth/roles.decorator';
-import { RolesGuard } from '../auth/roles.guard';
-import { TicketsService } from './tickets.service';
+import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { Roles } from '../auth/roles.decorator.js';
+import { RolesGuard } from '../auth/roles.guard.js';
+import { TicketsService } from './tickets.service.js';
 
 @Controller()
 @UseGuards(JwtAuthGuard, RolesGuard)

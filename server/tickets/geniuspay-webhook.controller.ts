@@ -1,5 +1,5 @@
 import { Controller, HttpCode, HttpStatus, Inject, Post, Req } from '@nestjs/common';
-import { TicketsService } from './tickets.service';
+import { TicketsService } from './tickets.service.js';
 
 type RawWebhookRequest = {
   rawBody?: Buffer;
