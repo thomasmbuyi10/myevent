@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import { makeTicketQr } from './qr';
 import { StandPortal } from './StandPortal';
+import { readApiJson } from './api-json';
+import { resolveApiBase } from './api-base';
 import './event-photos.css';
 
 type Role = 'client' | 'organizer' | 'vendor' | 'controller' | 'admin';
@@ -33,7 +35,7 @@ const events: EventItem[] = import.meta.env.DEV ? [
   { id: 'demo-comedy', title: 'Rires de Kin', date: 'Ven. 15 jan. · 19 h', location: 'Showbuzz, Ngaliema', price: 8000, category: 'HUMOUR', color: '#eea638', art: '☺', attendees: 'Le meilleur du stand-up' },
 ] : [];
 const roleNames: Record<Role, string> = { client: 'Utilisateur', organizer: 'Organisateur', vendor: 'Gérant de stand', controller: 'Contrôleur', admin: 'Administrateur' };
-const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3000')).replace(/\/$/, '');
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_URL, import.meta.env.PROD, window.location.origin);
 const DEMO_MODE = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true';
 const ORGANIZER_PHONE = '+243974151873';
 const ORGANIZER_EMAIL = 'Myeventmy14@gmail.com';
@@ -467,8 +469,7 @@ function App() {
       const response = await fetch(`${API_BASE}/api/auth/request-code`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail }),
       });
-      const result = await response.json() as { message?: string; debugCode?: string | number };
-      if (!response.ok) throw new Error(result.message || 'Impossible d’envoyer le code.');
+      const result = await readApiJson<{ message?: string; debugCode?: string | number }>(response, 'inscription');
       setLoginStage('code');
       if (result.debugCode) setLoginCode(String(result.debugCode));
       setLoginMessage(result.debugCode ? `Code de démonstration : ${result.debugCode}` : 'Entre le code reçu par e-mail.');
@@ -485,8 +486,8 @@ function App() {
       const response = await fetch(`${API_BASE}/api/auth/verify-code`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, code: loginCode, ...(loginMode === 'register' ? { displayName: loginName.trim() } : {}) }),
       });
-      const result = await response.json() as { accessToken?: string; user?: { roles: string[] }; message?: string };
-      if (!response.ok || !result.accessToken) throw new Error(result.message || 'Code incorrect ou expiré.');
+      const result = await readApiJson<{ accessToken?: string; user?: { roles: string[] }; message?: string }>(response, 'vérification du code');
+      if (!result.accessToken) throw new Error(result.message || 'Code incorrect ou expiré.');
       localStorage.setItem('my-event-token', result.accessToken);
       setAuthToken(result.accessToken);
       setAuthRoles(result.user?.roles || []);
@@ -514,8 +515,8 @@ function App() {
       const response = await fetch(`${API_BASE}/api/auth/login-password`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
-      const result = await response.json() as { accessToken?: string; user?: { roles: string[] }; message?: string };
-      if (!response.ok || !result.accessToken) throw new Error(result.message || 'E-mail ou mot de passe incorrect.');
+      const result = await readApiJson<{ accessToken?: string; user?: { roles: string[] }; message?: string }>(response, 'connexion');
+      if (!result.accessToken) throw new Error(result.message || 'E-mail ou mot de passe incorrect.');
       localStorage.setItem('my-event-token', result.accessToken);
       setAuthToken(result.accessToken);
       setAuthRoles(result.user?.roles || []);
@@ -540,8 +541,7 @@ function App() {
       const response = await fetch(`${API_BASE}/api/auth/set-password`, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${authToken}` }, body: JSON.stringify({ password: loginPassword }),
       });
-      const result = await response.json() as { message?: string };
-      if (!response.ok) throw new Error(result.message || 'Impossible d’enregistrer le mot de passe.');
+      await readApiJson<{ message?: string }>(response, 'création du compte');
       setLoginOpen(false);
       setLoginStage('form');
       setLoginPassword('');

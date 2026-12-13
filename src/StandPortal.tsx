@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowLeft, Check, Minus, Menu, Plus, Printer, Save, ScanLine, ShoppingBasket, Store, Wallet } from 'lucide-react';
 import { makeTicketQr } from './qr';
+import { resolveApiBase } from './api-base';
 
 type StandItem = { id: string; name: string; description: string | null; priceFc: number; imageUrl: string | null; isAvailable?: boolean };
 type StandData = {
@@ -20,7 +21,7 @@ type StandOrder = { id: string; amountFc: number; commissionFc: number; vendorAm
 type OrderReceipt = { id: string; code: string; status: string; amountFc: number; commissionFc: number; items: OrderLine[]; standName?: string };
 type ApiError = { message?: string };
 
-const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3000')).replace(/\/$/, '');
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_URL, import.meta.env.PROD, window.location.origin);
 const money = (value: number) => new Intl.NumberFormat('fr-FR').format(value);
 const getAuthToken = () => localStorage.getItem('my-event-token') || '';
 
