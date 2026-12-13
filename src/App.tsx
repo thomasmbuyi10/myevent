@@ -152,12 +152,24 @@ function App() {
   const [updateRegistration, setUpdateRegistration] = useState<ServiceWorkerRegistration | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reloadAfterUpdate = useRef(false);
+  const automaticUpdateStarted = useRef(false);
+  const userInteracted = useRef(false);
 
   useEffect(() => {
     const update = () => setIsOnline(navigator.onLine);
     window.addEventListener('online', update);
     window.addEventListener('offline', update);
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
+  }, []);
+
+  useEffect(() => {
+    const markUserInteracted = () => { userInteracted.current = true; };
+    window.addEventListener('pointerdown', markUserInteracted, true);
+    window.addEventListener('keydown', markUserInteracted, true);
+    return () => {
+      window.removeEventListener('pointerdown', markUserInteracted, true);
+      window.removeEventListener('keydown', markUserInteracted, true);
+    };
   }, []);
 
   useEffect(() => {
@@ -202,7 +214,7 @@ function App() {
       });
     };
     const handleControllerChange = () => {
-      if (reloadAfterUpdate.current) window.location.reload();
+      if (reloadAfterUpdate.current || automaticUpdateStarted.current) window.location.reload();
     };
     navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
     navigator.serviceWorker.register('/sw.js').then((result) => {
@@ -220,6 +232,23 @@ function App() {
       void registration;
     };
   }, []);
+
+  useEffect(() => {
+    if (!updateAvailable || !appVersion || !isOnline || userInteracted.current || document.visibilityState !== 'visible') return;
+    const timeout = window.setTimeout(() => {
+      if (userInteracted.current || document.visibilityState !== 'visible' || !navigator.onLine) return;
+      localStorage.setItem('my-event-version', appVersion);
+      const waiting = updateRegistration?.waiting;
+      if (waiting) {
+        automaticUpdateStarted.current = true;
+        waiting.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        automaticUpdateStarted.current = true;
+        window.location.reload();
+      }
+    }, 1200);
+    return () => window.clearTimeout(timeout);
+  }, [appVersion, isOnline, updateAvailable, updateRegistration]);
 
   useEffect(() => {
     if (role === 'admin' && tab === 'admin-settings' && authToken) void loadCommissionRules();
