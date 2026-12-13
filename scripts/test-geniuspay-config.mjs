@@ -52,3 +52,15 @@ test('GeniusPay production is normalized to the webhook live mode', () => {
   assert.equal(normalizeGeniusPayMode('sandbox'), 'sandbox');
   assert.equal(normalizeGeniusPayMode('preview'), null);
 });
+
+test('GeniusPay currency is trimmed and normalized to uppercase', () => {
+  const config = resolveGeniusPayConfig({ ...live, GENIUSPAY_CURRENCY: ' cdf ' , VERCEL_ENV: 'production' });
+  assert.equal(config.currency, 'CDF');
+});
+
+test('GeniusPay rejects an unsupported currency before creating a payment', () => {
+  assert.throws(
+    () => resolveGeniusPayConfig({ ...live, GENIUSPAY_CURRENCY: 'FC', VERCEL_ENV: 'production' }),
+    /devise GeniusPay.*n’est pas reconnue/,
+  );
+});

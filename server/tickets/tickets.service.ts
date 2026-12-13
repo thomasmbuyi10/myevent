@@ -8,7 +8,7 @@ import { normalizeGeniusPayMode, resolveGeniusPayConfig } from './geniuspay.conf
 type GeniusPayResponse = {
   success?: boolean;
   message?: string;
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; errors?: Record<string, string | string[]> };
   errors?: Record<string, string | string[]>;
   data?: {
     reference?: string;
@@ -256,7 +256,8 @@ export class TicketsService {
     }
     if (code === 'COUNTRY_NOT_SUPPORTED') return 'GeniusPay ne prend pas en charge le pays ou l’opérateur choisi.';
     if (code === 'VALIDATION_ERROR' || status === 422) {
-      const fieldErrors = Object.entries(payload.errors || {})
+      const allFieldErrors = { ...payload.errors, ...payload.error?.errors };
+      const fieldErrors = Object.entries(allFieldErrors)
         .flatMap(([field, messages]) => (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`))
         .join('; ');
       const details = payload.error?.message || fieldErrors;

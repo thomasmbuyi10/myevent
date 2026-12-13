@@ -43,6 +43,12 @@ export function resolveGeniusPayConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new ServiceUnavailableException('L’adresse API GeniusPay doit être l’URL HTTPS officielle https://geniuspay.ci/api/v1/merchant.');
   }
 
+  const currency = env.GENIUSPAY_CURRENCY?.trim().toUpperCase() || 'CDF';
+  const supportedCurrencies = ['XOF', 'XAF', 'CDF', 'USD', 'KES', 'RWF', 'SLE', 'UGX', 'ZMW'];
+  if (!supportedCurrencies.includes(currency)) {
+    throw new ServiceUnavailableException(`La devise GeniusPay « ${currency} » n’est pas reconnue. Utilise une devise prise en charge par GeniusPay.`);
+  }
+
   return {
     apiKey,
     apiSecret,
@@ -51,7 +57,7 @@ export function resolveGeniusPayConfig(env: NodeJS.ProcessEnv = process.env) {
     credentialMode,
     configuredMode: configuredMode as GeniusPayMode | '',
     baseUrl,
-    currency: env.GENIUSPAY_CURRENCY || 'CDF',
+    currency,
     hasCredentials,
   };
 }
