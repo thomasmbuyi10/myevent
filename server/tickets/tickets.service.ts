@@ -23,7 +23,28 @@ export class TicketsService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   async geniusPayCheck() {
-    const config = resolveGeniusPayConfig();
+    let config: ReturnType<typeof resolveGeniusPayConfig>;
+    try {
+      config = resolveGeniusPayConfig();
+    } catch (error) {
+      const apiKey = process.env.GENIUSPAY_API_KEY?.trim() || '';
+      const apiSecret = process.env.GENIUSPAY_API_SECRET?.trim() || '';
+      const keyMode = apiKey.startsWith('pk_live_') ? 'live' : apiKey.startsWith('pk_sandbox_') ? 'sandbox' : null;
+      const secretMode = apiSecret.startsWith('sk_live_') ? 'live' : apiSecret.startsWith('sk_sandbox_') ? 'sandbox' : null;
+      const configuredValue = process.env.GENIUSPAY_ENVIRONMENT?.trim().toLowerCase() || '';
+      const productionSandbox = process.env.VERCEL_ENV === 'production' && (keyMode === 'sandbox' || secretMode === 'sandbox');
+      return {
+        ready: false,
+        configuredMode: configuredValue === 'production' ? 'live' : configuredValue || null,
+        keyMode: keyMode && secretMode && keyMode !== secretMode ? 'mixte' : keyMode || secretMode,
+        webhookSecretConfigured: Boolean(process.env.GENIUSPAY_WEBHOOK_SECRET?.trim()),
+        message: productionSandbox
+          ? 'Vercel Production utilise les clés sandbox. Remplace GENIUSPAY_API_KEY, GENIUSPAY_API_SECRET et GENIUSPAY_WEBHOOK_SECRET par les valeurs LIVE dans Vercel → Settings → Environment Variables, puis redéploie.'
+          : error instanceof ServiceUnavailableException
+            ? error.message
+            : 'La configuration GeniusPay côté serveur doit être corrigée.',
+      };
+    }
     if (!config.hasCredentials) {
       return {
         ready: false,
