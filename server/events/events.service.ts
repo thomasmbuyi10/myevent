@@ -10,6 +10,7 @@ export type EventDraftInput = {
   city?: string;
   startsAt?: string;
   endsAt?: string;
+  ticketRequired?: boolean;
   coverUrl?: string;
   photos?: string[];
   ticketTypes?: Array<{ name?: string; priceFc?: number; quantity?: number }>;
@@ -27,6 +28,7 @@ const eventSummary = {
   coverUrl: true,
   photos: true,
   status: true,
+  ticketRequired: true,
   ticketTypes: { select: { id: true, name: true, priceFc: true, quantity: true, soldCount: true } },
   services: { where: { isActive: true }, select: { id: true, name: true, priceFc: true } },
 } satisfies Prisma.EventSelect;
@@ -54,6 +56,7 @@ export class EventsService {
         venue: true,
         city: true,
         startsAt: true,
+        ticketRequired: true,
         coverUrl: true,
         photos: true,
         ticketTypes: {
@@ -77,6 +80,7 @@ export class EventsService {
         city: true,
         startsAt: true,
         endsAt: true,
+        ticketRequired: true,
         coverUrl: true,
         photos: true,
         ticketTypes: {
@@ -104,9 +108,10 @@ export class EventsService {
     if (role !== Role.CONTROLLER && role !== Role.VENDOR) throw new BadRequestException('Choisis un rôle de gérant de stand ou de contrôleur.');
     const email = inputEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Entre une adresse e-mail valide.');
-    const event = await this.prisma.event.findUnique({ where: { id: eventId }, select: { id: true, organizerId: true } });
+    const event = await this.prisma.event.findUnique({ where: { id: eventId }, select: { id: true, organizerId: true, ticketRequired: true } });
     if (!event) throw new NotFoundException('Événement introuvable.');
     if (event.organizerId !== organizerId) throw new ForbiddenException('Cet événement appartient à un autre organisateur.');
+    if (role === Role.CONTROLLER && !event.ticketRequired) throw new BadRequestException('Un événement sans billet n’a pas besoin de contrôleur.');
     const user = await this.prisma.user.findUnique({ where: { email }, select: { id: true, email: true } });
     if (!user) throw new NotFoundException('Cette personne doit créer son compte my.event avant de recevoir une mission.');
     await this.prisma.eventStaff.upsert({
@@ -120,6 +125,7 @@ export class EventsService {
 
   async createDraft(organizerId: string, input: EventDraftInput) {
     const event = this.validateDraft(input, true);
+    const ticketRequired = event.ticketRequired ?? true;
     const created = await this.prisma.event.create({
       data: {
         organizerId,
@@ -129,9 +135,10 @@ export class EventsService {
         city: event.city || 'Kinshasa',
         startsAt: event.startsAt!,
         endsAt: event.endsAt,
+        ticketRequired,
         coverUrl: event.coverUrl,
         photos: [],
-        ticketTypes: { create: this.validateTicketTypes(input.ticketTypes) },
+        ticketTypes: { create: ticketRequired ? this.validateTicketTypes(input.ticketTypes) : [] },
         services: { create: this.validateServices(input.services) },
       },
       select: { id: true },
@@ -160,10 +167,11 @@ export class EventsService {
     if (event.city !== undefined) data.city = event.city;
     if (event.startsAt !== undefined) data.startsAt = event.startsAt;
     if (event.endsAt !== undefined) data.endsAt = event.endsAt;
+    if (event.ticketRequired !== undefined) data.ticketRequired = event.ticketRequired;
     if (event.coverUrl !== undefined) data.coverUrl = event.coverUrl;
     if (input.photos !== undefined) data.photos = await this.storage.storeEventPhotos(eventId, event.photos || []);
-    if (input.ticketTypes !== undefined) {
-      data.ticketTypes = { deleteMany: {}, create: this.validateTicketTypes(input.ticketTypes) };
+    if (event.ticketRequired === false || input.ticketTypes !== undefined) {
+      data.ticketTypes = { deleteMany: {}, create: event.ticketRequired === false ? [] : this.validateTicketTypes(input.ticketTypes) };
     }
     if (input.services !== undefined) {
       data.services = { deleteMany: {}, create: this.validateServices(input.services) };
@@ -180,10 +188,12 @@ export class EventsService {
     if (event.organizerId !== organizerId) throw new ForbiddenException('Cet événement appartient à un autre organisateur.');
     if (event.status !== EventStatus.DRAFT && event.status !== EventStatus.REJECTED) throw new BadRequestException('Cet événement est déjà envoyé.');
     if (event.startsAt <= new Date()) throw new BadRequestException('Choisis une date à venir.');
-    if (!event.name.trim() || !event.venue.trim() || event.ticketTypes.length === 0) {
-      throw new BadRequestException('Ajoute un nom, un lieu et au moins un type de billet.');
+    if (!event.name.trim() || !event.venue.trim() || (event.ticketRequired && event.ticketTypes.length === 0)) {
+      throw new BadRequestException(event.ticketRequired
+        ? 'Ajoute un nom, un lieu et au moins un type de billet.'
+        : 'Ajoute un nom et un lieu.');
     }
-    if (event.ticketTypes.some((ticket) => ticket.quantity <= ticket.soldCount)) {
+    if (event.ticketRequired && event.ticketTypes.some((ticket) => ticket.quantity <= ticket.soldCount)) {
       throw new BadRequestException('Chaque billet doit avoir des places disponibles.');
     }
     const updated = await this.prisma.event.update({
@@ -226,6 +236,7 @@ export class EventsService {
     if (venue !== undefined && venue.length > 180) throw new BadRequestException('Le lieu est trop long.');
     const startsAt = input.startsAt === undefined ? undefined : new Date(input.startsAt);
     const endsAt = input.endsAt === undefined ? undefined : new Date(input.endsAt);
+    if (input.ticketRequired !== undefined && typeof input.ticketRequired !== 'boolean') throw new BadRequestException('Choisis si les billets sont obligatoires.');
     if (startsAt && Number.isNaN(startsAt.getTime())) throw new BadRequestException('La date de début est invalide.');
     if (endsAt && Number.isNaN(endsAt.getTime())) throw new BadRequestException('La date de fin est invalide.');
     if (startsAt && endsAt && endsAt <= startsAt) throw new BadRequestException('La fin doit être après le début.');

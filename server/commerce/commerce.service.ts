@@ -2,10 +2,31 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { EventStatus, PaymentProvider, PaymentStatus, TransactionKind, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { calculateCommission, creditWallet, recordCommission } from './commission.js';
 
 @Injectable()
 export class CommerceService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  listCommissionRules() {
+    const kinds = [TransactionKind.TOP_UP, TransactionKind.TICKET_PURCHASE, TransactionKind.SERVICE_PURCHASE, TransactionKind.STAND_PAYMENT, TransactionKind.REFUND];
+    return Promise.all(kinds.map(async (transactionKind) => {
+      const rule = await this.prisma.commissionRule.findUnique({ where: { transactionKind } });
+      return { transactionKind, rateBps: rule?.rateBps ?? 0, isActive: rule?.isActive ?? false };
+    }));
+  }
+
+  async updateCommissionRule(transactionKind: string, input: { rateBps?: number; isActive?: boolean }) {
+    const kinds: TransactionKind[] = [TransactionKind.TOP_UP, TransactionKind.TICKET_PURCHASE, TransactionKind.SERVICE_PURCHASE, TransactionKind.STAND_PAYMENT, TransactionKind.REFUND];
+    if (!kinds.includes(transactionKind as TransactionKind)) throw new BadRequestException('Type de transaction invalide.');
+    if (!Number.isInteger(input.rateBps) || input.rateBps! < 0 || input.rateBps! > 9_999) throw new BadRequestException('La commission doit être comprise entre 0 et 99,99 %.');
+    if (typeof input.isActive !== 'boolean') throw new BadRequestException('Choisis si cette commission est activée.');
+    return this.prisma.commissionRule.upsert({
+      where: { transactionKind: transactionKind as TransactionKind },
+      create: { transactionKind: transactionKind as TransactionKind, rateBps: input.rateBps!, isActive: input.isActive },
+      update: { rateBps: input.rateBps!, isActive: input.isActive },
+    });
+  }
 
   async purchaseService(userId: string, serviceId: string, quantity: number, idempotencyKey: string) {
     if (!serviceId) throw new BadRequestException('Choisis un service.');
@@ -20,11 +41,16 @@ export class CommerceService {
 
     try {
       const purchase = await this.prisma.$transaction(async (tx) => {
-        const service = await tx.service.findUnique({ where: { id: serviceId }, include: { event: true } });
+        const service = await tx.service.findUnique({ where: { id: serviceId }, include: { event: true, stand: { select: { managerId: true } } } });
         if (!service || !service.isActive || service.event.status !== EventStatus.PUBLISHED || service.event.startsAt <= new Date()) {
           throw new NotFoundException('Ce service n’est plus disponible.');
         }
         const total = service.priceFc * quantity;
+        const sellerId = service.stand?.managerId || service.event.organizerId;
+        if (sellerId === userId) throw new ConflictException('Tu ne peux pas acheter ton propre service.');
+        const commission = await calculateCommission(tx, TransactionKind.SERVICE_PURCHASE, total);
+        const sellerAmount = total - commission.amountFc;
+        if (sellerAmount <= 0) throw new BadRequestException('La commission configurée dépasse le montant de cette vente.');
         const debit = await tx.wallet.updateMany({ where: { userId, balance: { gte: total } }, data: { balance: { decrement: total } } });
         if (!debit.count) throw new ConflictException('Ton solde E-Bucks est insuffisant.');
 
@@ -33,6 +59,8 @@ export class CommerceService {
         const transaction = await tx.transaction.create({ data: { userId, paymentId: payment.id, kind: TransactionKind.SERVICE_PURCHASE, amountFc: -total, status: TransactionStatus.CONFIRMED, summary: `${service.name} · ${quantity}` } });
         const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId }, select: { id: true } });
         await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: -total, kind: TransactionKind.SERVICE_PURCHASE, note: service.name } });
+        await creditWallet(tx, sellerId, sellerAmount, TransactionKind.SERVICE_PURCHASE, 'Vente de service · ' + service.name);
+        await recordCommission(tx, payment.id, TransactionKind.SERVICE_PURCHASE, total, commission.rateBps, commission.amountFc);
         return { created, total };
       }, { isolationLevel: 'Serializable' });
       return this.serviceReceipt(purchase.created, purchase.total, false);

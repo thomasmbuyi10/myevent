@@ -12,15 +12,17 @@ type Role = 'client' | 'organizer' | 'vendor' | 'controller' | 'admin';
 type EventItem = {
   id: string; title: string; date: string; location: string; price: number;
   category: string; color: string; art: string; attendees: string; ticketTypes?: Array<{ id?: string; name: string; price: number }>;
-  services?: Array<{ id?: string; name: string; price: number }>; photos?: string[]; coverUrl?: string | null;
+  services?: Array<{ id?: string; name: string; price: number }>; photos?: string[]; coverUrl?: string | null; ticketRequired?: boolean;
 };
 type TicketItem = { id: string; eventId: string; type: string; price: number; used: boolean; status?: string; qrCode?: string; eventTitle?: string; eventDate?: string; location?: string };
 type InvitationItem = { id: string; recipient: string | null; claimedAt: string | null; creatorId: string; claimantId: string | null; ticket: { id: string; status: string } | null; event: { id: string; name: string; venue: string; startsAt: string } };
 type WalletEntry = { amountFc: number; kind: string; note: string | null; createdAt: string };
 type ManagedEvent = { id: string; name: string; startsAt: string; venue: string; status: string; coverUrl?: string | null; photos?: string[]; organizer: { phone: string | null; email?: string | null } };
-type OrganizerEvent = { id: string; name: string; startsAt: string; venue: string; status: string; coverUrl?: string | null; photos?: string[]; ticketTypes: Array<{ quantity: number; soldCount: number; priceFc: number }> };
+type OrganizerEvent = { id: string; name: string; startsAt: string; venue: string; status: string; coverUrl?: string | null; photos?: string[]; ticketRequired: boolean; ticketTypes: Array<{ quantity: number; soldCount: number; priceFc: number }> };
 type ManagedUser = { id: string; phone: string | null; email: string | null; displayName: string | null; roles: Array<{ role: string; scopeId: string | null }> };
-type StandLink = { id: string; name: string; slug: string; publicUrl: string; managerUrl: string };
+type StandDraft = { name: string; managerEmail: string };
+type StandLink = { id: string; name: string; slug: string; managerEmail: string; publicUrl: string; managerUrl: string; emailSent?: boolean };
+type CommissionRule = { transactionKind: string; rateBps: number; isActive: boolean };
 
 const events: EventItem[] = import.meta.env.DEV ? [
   { id: 'demo-music', title: 'Kinshasa en musique', date: 'Sam. 12 déc. · 18 h', location: 'Grande Halle de la Gombe', price: 5000, category: 'MUSIQUE', color: '#f2644b', art: '♫', attendees: 'La nuit va vibrer', services: [{ id: 'demo-drink', name: 'Boisson', price: 1500 }, { id: 'demo-parking', name: 'Parking', price: 2000 }] },
@@ -82,11 +84,12 @@ function App() {
   const [eventTime, setEventTime] = useState('');
   const [eventVenue, setEventVenue] = useState('');
   const [eventPhotos, setEventPhotos] = useState<string[]>([]);
+  const [ticketRequired, setTicketRequired] = useState(true);
   const [ticketPriceFc, setTicketPriceFc] = useState('5000');
   const [ticketQuantity, setTicketQuantity] = useState('100');
   const [serviceName, setServiceName] = useState('');
   const [servicePriceFc, setServicePriceFc] = useState('');
-  const [standNames, setStandNames] = useState('');
+  const [standDrafts, setStandDrafts] = useState<StandDraft[]>([]);
   const [controllerEmails, setControllerEmails] = useState('');
   const [standLinks, setStandLinks] = useState<StandLink[]>([]);
   const [submittingEvent, setSubmittingEvent] = useState(false);
@@ -134,6 +137,7 @@ function App() {
   const [depositOperator, setDepositOperator] = useState('auto');
   const [roleToAssign, setRoleToAssign] = useState('ORGANIZER');
   const [adminBusyId, setAdminBusyId] = useState('');
+  const [commissionRules, setCommissionRules] = useState<CommissionRule[]>([]);
 
   useEffect(() => {
     const update = () => setIsOnline(navigator.onLine);
@@ -141,6 +145,10 @@ function App() {
     window.addEventListener('offline', update);
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
   }, []);
+
+  useEffect(() => {
+    if (role === 'admin' && tab === 'admin-settings' && authToken) void loadCommissionRules();
+  }, [role, tab, authToken]);
 
   useEffect(() => {
     if (DEMO_MODE) return;
@@ -172,7 +180,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    type ApiEvent = { id: string; name: string; venue: string; city: string; startsAt: string; description: string | null; coverUrl?: string | null; photos?: string[]; ticketTypes: Array<{ id: string; name: string; priceFc: number }>; services: Array<{ id: string; name: string; priceFc: number }> };
+    type ApiEvent = { id: string; name: string; venue: string; city: string; startsAt: string; description: string | null; coverUrl?: string | null; photos?: string[]; ticketRequired?: boolean; ticketTypes: Array<{ id: string; name: string; priceFc: number }>; services: Array<{ id: string; name: string; priceFc: number }> };
     const colors = ['#f2644b', '#8868e9', '#eea638', '#388e83'];
     const symbols = ['♫', '✳', '☺', '✦'];
     fetch(`${API_BASE}/api/events`)
@@ -192,6 +200,7 @@ function App() {
           attendees: event.description || 'Un moment à partager',
           coverUrl: event.coverUrl,
           photos: event.photos || [],
+          ticketRequired: event.ticketRequired ?? true,
           ticketTypes: event.ticketTypes.map((type) => ({ id: type.id, name: type.name, price: type.priceFc })),
           services: event.services.map((service) => ({ id: service.id, name: service.name, price: service.priceFc })),
         }));
@@ -308,7 +317,7 @@ function App() {
       date: new Date(event.startsAt).toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
       location: event.venue, price: 0, category: event.status, color: '#8868e9', art: '✳',
       attendees: `${event.ticketTypes.reduce((sum, type) => sum + type.soldCount, 0)} billets vendus`,
-      photos: event.photos || [], coverUrl: event.coverUrl,
+      photos: event.photos || [], coverUrl: event.coverUrl, ticketRequired: event.ticketRequired,
     }))
     : DEMO_MODE ? eventItems.slice(0, 1) : [], [authToken, eventItems, organizerEvents]);
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 2600); };
@@ -422,20 +431,20 @@ function App() {
     const ticketPrice = Number(ticketPriceFc);
     const quantity = Number(ticketQuantity);
     const servicePrice = Number(servicePriceFc || 0);
-    const requestedStandNames = standNames.split(',').map((name) => name.trim()).filter(Boolean);
+    const requestedStands = standDrafts.map((stand) => ({ name: stand.name.trim(), managerEmail: stand.managerEmail.trim().toLowerCase() })).filter((stand) => stand.name || stand.managerEmail);
     if (!eventName.trim() || !eventVenue.trim() || !eventDate || startsAt <= new Date()) {
       flash('Vérifie le nom, le lieu et choisis une date à venir.');
       setStep(!eventName.trim() ? 1 : 2);
       return;
     }
-    if (!Number.isInteger(ticketPrice) || ticketPrice < 0 || !Number.isInteger(quantity) || quantity < 1
+    if ((ticketRequired && (!Number.isInteger(ticketPrice) || ticketPrice < 0 || !Number.isInteger(quantity) || quantity < 1))
       || (serviceName.trim() && (!Number.isInteger(servicePrice) || servicePrice < 0))) {
       flash('Vérifie les prix et le nombre de places.');
       setStep(3);
       return;
     }
-    if (requestedStandNames.length > 8 || requestedStandNames.some((name) => name.length > 60)) {
-      flash('Ajoute au maximum 8 stands, avec un nom de 60 caractères maximum.');
+    if (requestedStands.length > 8 || requestedStands.some((stand) => stand.name.length > 60 || !stand.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(stand.managerEmail))) {
+      flash('Chaque stand doit avoir un nom (60 caractères maximum) et un e-mail de gérant valide. Limite : 8 stands.');
       setStep(5);
       return;
     }
@@ -448,20 +457,20 @@ function App() {
         body: JSON.stringify({
           name: eventName.trim(), venue: eventVenue.trim(), city: 'Kinshasa', startsAt: startsAt.toISOString(),
           photos: eventPhotos,
-          ticketTypes: [{ name: 'Standard', priceFc: Number(ticketPriceFc), quantity: Number(ticketQuantity) }],
+          ticketRequired,
+          ticketTypes: ticketRequired ? [{ name: 'Standard', priceFc: Number(ticketPriceFc), quantity: Number(ticketQuantity) }] : [],
           services: serviceName.trim() ? [{ name: serviceName.trim(), priceFc: Number(servicePriceFc) }] : [],
         }),
       });
       const created = await createdResponse.json() as { id?: string; message?: string };
       if (!createdResponse.ok || !created.id) throw new Error(created.message || 'Impossible d’enregistrer l’événement.');
-      const names = requestedStandNames;
-      if (names.length) {
-        const standsResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/stands`, { method: 'POST', headers, body: JSON.stringify({ names }) });
+      if (requestedStands.length) {
+        const standsResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/stands`, { method: 'POST', headers, body: JSON.stringify({ stands: requestedStands }) });
         const createdStands = await standsResponse.json() as StandLink[] | { message?: string };
         if (!standsResponse.ok || !Array.isArray(createdStands)) throw new Error(!Array.isArray(createdStands) ? createdStands.message || 'Impossible de créer les stands.' : 'Impossible de créer les stands.');
         setStandLinks(createdStands);
       } else setStandLinks([]);
-      for (const email of controllerEmails.split(',').map((value) => value.trim()).filter(Boolean)) {
+      for (const email of (ticketRequired ? controllerEmails.split(',').map((value) => value.trim()).filter(Boolean) : [])) {
         const staffResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/staff`, {
           method: 'POST', headers, body: JSON.stringify({ email, role: 'CONTROLLER' }),
         });
@@ -471,8 +480,8 @@ function App() {
       const submitResponse = await fetch(`${API_BASE}/api/organizer/events/${created.id}/submit`, { method: 'POST', headers });
       const submitted = await submitResponse.json() as { message?: string };
       if (!submitResponse.ok) throw new Error(submitted.message || 'Impossible d’envoyer l’événement.');
-      setMyCreatedEvent({ id: created.id, title: eventName, date: startsAt.toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), location: eventVenue, price: Number(ticketPriceFc), category: 'PENDING_REVIEW', color: '#8868e9', art: '✳', attendees: 'En attente de validation', photos: eventPhotos });
-      setOrganizerEvents((current) => [{ id: created.id!, name: eventName, startsAt: startsAt.toISOString(), venue: eventVenue, status: 'PENDING_REVIEW', photos: eventPhotos, ticketTypes: [{ quantity: Number(ticketQuantity), soldCount: 0, priceFc: Number(ticketPriceFc) }] }, ...current.filter((item) => item.id !== created.id)]);
+      setMyCreatedEvent({ id: created.id, title: eventName, date: startsAt.toLocaleString('fr-CD', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), location: eventVenue, price: ticketRequired ? Number(ticketPriceFc) : 0, ticketRequired, category: 'PENDING_REVIEW', color: '#8868e9', art: '✳', attendees: 'En attente de validation', photos: eventPhotos });
+      setOrganizerEvents((current) => [{ id: created.id!, name: eventName, startsAt: startsAt.toISOString(), venue: eventVenue, status: 'PENDING_REVIEW', photos: eventPhotos, ticketRequired, ticketTypes: ticketRequired ? [{ quantity: Number(ticketQuantity), soldCount: 0, priceFc: Number(ticketPriceFc) }] : [] }, ...current.filter((item) => item.id !== created.id)]);
       setStep(0);
       setTab('my-event');
       flash('Événement envoyé pour validation.');
@@ -510,6 +519,36 @@ function App() {
       flash('Rôle attribué.');
     } catch (error) { flash(error instanceof Error ? error.message : 'Le serveur ne répond pas.'); }
     finally { setAdminBusyId(''); }
+  }
+
+  async function loadCommissionRules() {
+    try {
+      const response = await fetch(API_BASE + '/api/admin/commission-rules', { headers: { authorization: 'Bearer ' + authToken } });
+      if (!response.ok) throw new Error('Impossible de charger les commissions.');
+      const rows = await response.json() as CommissionRule[];
+      setCommissionRules(rows);
+    } catch (error) {
+      flash(error instanceof Error ? error.message : 'Impossible de charger les commissions.');
+    }
+  }
+
+  async function saveCommissionRule(kind: string) {
+    const rule = commissionRules.find((item) => item.transactionKind === kind);
+    if (!rule) return;
+    setAdminBusyId('commission-' + kind);
+    try {
+      const response = await fetch(API_BASE + '/api/admin/commission-rules/' + encodeURIComponent(kind), {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + authToken },
+        body: JSON.stringify({ rateBps: rule.rateBps, isActive: rule.isActive }),
+      });
+      const result = await response.json() as CommissionRule & { message?: string };
+      if (!response.ok) throw new Error(result.message || 'Impossible d’enregistrer cette commission.');
+      setCommissionRules((current) => current.map((item) => item.transactionKind === kind ? result : item));
+      flash('Règle de commission enregistrée.');
+    } catch (error) {
+      flash(error instanceof Error ? error.message : 'Impossible d’enregistrer cette commission.');
+    } finally { setAdminBusyId(''); }
   }
 
   async function buyTicket() {
@@ -730,7 +769,8 @@ function App() {
   function renderClient() {
     if (selectedEvent && step < 2) {
       if (!apiAvailable && !DEMO_MODE) { flash('Le serveur est indisponible. Le mode démo est désactivé.'); return; }
-    const ticketChoices = selectedEvent.ticketTypes?.length ? selectedEvent.ticketTypes : [{ name: 'Standard', price: selectedEvent.price }, { name: 'VIP', price: selectedEvent.price * 3 }];
+      if (selectedEvent.ticketRequired === false) return <main className="main narrow"><button className="back-link" onClick={() => { setSelectedEvent(null); setStep(0); }}><ArrowLeft size={18}/> Retour aux événements</button><div className="detail-heading"><div><p className="eyebrow">À KINSHASA</p><h1>{selectedEvent.title}</h1></div><span className="live-dot"/></div><div className="detail-facts"><div><CalendarDays size={18}/><span>{selectedEvent.date}</span></div><div><MapPin size={18}/><span>{selectedEvent.location}</span></div></div><div className="demo-callout"><ShieldCheck size={17}/> Entrée libre : pas de billet ni de contrôle à l’entrée.</div>{selectedEvent.services?.length ? <section className="purchase-box"><div><strong>Services disponibles</strong><p>Tu peux les acheter avec tes E-Bucks.</p></div>{selectedEvent.services.map((service) => <div className="summary-line" key={service.id || service.name}><span>{service.name}</span><button className="small-action" disabled={commerceBusy === (service.id || service.name)} onClick={() => void buyEventService(service)}>{commerceBusy === (service.id || service.name) ? 'Paiement…' : 'Acheter · ' + money(service.price) + ' FC'}</button></div>)}</section> : <div className="admin-empty">Cet événement est en entrée libre.</div>}</main>;
+      const ticketChoices = selectedEvent.ticketTypes?.length ? selectedEvent.ticketTypes : [{ name: 'Standard', price: selectedEvent.price }, { name: 'VIP', price: selectedEvent.price * 3 }];
       const selectedChoice = ticketChoices.find((choice) => choice.name === ticketType) || ticketChoices[0];
       const price = selectedChoice.price;
       return <main className="main narrow">
@@ -754,12 +794,13 @@ function App() {
   }
 
   function renderOrganizer() {
+    const standNames = standDrafts.map((stand) => stand.name.trim()).filter(Boolean).join(', ');
     if (step > 0) return <main className="main narrow"><button className="back-link" onClick={() => setStep(step - 1)}><ArrowLeft size={18}/> Retour</button><div className="step-indicator">ÉTAPE {step} SUR 5 <div><i style={{ width: `${step * 20}%` }}/></div></div>
       {step === 1 && <><PageHeading eyebrow="TON ÉVÉNEMENT" title="Comment s’appelle-t-il ?" description="On commence par les informations principales."/><label className="field-label">Nom de l’événement<input value={eventName} onChange={(event) => setEventName(event.target.value)} placeholder="Ex. Soirée de Kinshasa"/></label><label className="upload-box photo-picker">＋ Ajouter des photos <small>JPG, PNG ou WebP · 4 maximum</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={async (change) => { const files = Array.from(change.target.files || []).slice(0, 4); const totalSelected = change.target.files?.length || 0; change.target.value = ''; if (!files.length) return; if (totalSelected > 4) flash('Tu peux ajouter au maximum 4 photos.'); try { setEventPhotos(await Promise.all(files.map(compressEventPhoto))); } catch (error) { flash(error instanceof Error ? error.message : 'Impossible de traiter les photos.'); } }}/></label>{eventPhotos.length > 0 && <div className="event-photo-picker-grid">{eventPhotos.map((photo, index) => <div className="event-photo-preview" key={index}><img src={photo} alt={`Aperçu de la photo ${index + 1}`}/><button type="button" aria-label={`Retirer la photo ${index + 1}`} onClick={() => setEventPhotos((current) => current.filter((_, photoIndex) => photoIndex !== index))}>×</button></div>)}</div>}</>}
       {step === 2 && <><PageHeading eyebrow="DATE ET LIEU" title="Où et quand ?" description="Les invités verront ces informations."/><label className="field-label">Date<input type="date" value={eventDate} onChange={(event) => setEventDate(event.target.value)}/></label><label className="field-label">Heure<input type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)}/></label><label className="field-label">Lieu<input value={eventVenue} onChange={(event) => setEventVenue(event.target.value)} placeholder="Ex. Gombe, Kinshasa"/></label></>}
-      {step === 3 && <><PageHeading eyebrow="BILLETS" title="Choisis ton prix" description="Tu pourras ajouter d’autres billets ensuite."/><label className="field-label">Nom du billet<input value="Standard" readOnly/></label><label className="field-label">Prix en FC<input type="number" min="0" value={ticketPriceFc} onChange={(event) => setTicketPriceFc(event.target.value)} placeholder="5000"/></label><label className="field-label">Nombre de places<input type="number" min="1" value={ticketQuantity} onChange={(event) => setTicketQuantity(event.target.value)} placeholder="100"/></label></>}
+      {step === 3 && <><PageHeading eyebrow="ACCÈS" title="Billets obligatoires ?" description="Choisis si l’entrée sera contrôlée avec un billet."/><div className="ticket-mode-toggle" role="group" aria-label="Billets obligatoires"><button type="button" className={ticketRequired ? 'selected' : ''} onClick={() => setTicketRequired(true)}>Oui, avec billet</button><button type="button" className={!ticketRequired ? 'selected' : ''} onClick={() => { setTicketRequired(false); setControllerEmails(''); }}>Non, entrée libre</button></div>{ticketRequired ? <><label className="field-label">Nom du billet<input value="Standard" readOnly/></label><label className="field-label">Prix en FC<input type="number" min="0" value={ticketPriceFc} onChange={(event) => setTicketPriceFc(event.target.value)} placeholder="5000"/></label><label className="field-label">Nombre de places<input type="number" min="1" value={ticketQuantity} onChange={(event) => setTicketQuantity(event.target.value)} placeholder="100"/></label></> : <div className="demo-callout"><ShieldCheck size={17}/> Entrée libre : aucun billet ni contrôleur ne sera nécessaire.</div>}</>}
       {step === 4 && <><PageHeading eyebrow="SERVICES" title="Un petit plus ?" description="Propose un service optionnel à réserver avec l’événement."/><label className="field-label">Nom du service<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} placeholder="Ex. Repas, parking ou boisson" maxLength={80}/></label>{serviceName.trim() && <label className="field-label">Prix en FC<input type="number" min="0" value={servicePriceFc} onChange={(event) => setServicePriceFc(event.target.value)} placeholder="5000"/></label>}<p className="muted">Tu peux laisser ces champs vides pour passer cette étape.</p></>}
-      {step === 5 && <><PageHeading eyebrow="STANDS NUMÉRIQUES" title="Ajoute les stands de l’événement" description="Chaque stand aura une page publique et un lien privé pour que son gérant ajoute ses articles et son menu."/><label className="field-label">Noms des stands<input value={standNames} onChange={(event) => setStandNames(event.target.value)} placeholder="Ex. Chez Mama K, Grill Congo" maxLength={500}/></label><p className="muted">Sépare les noms par des virgules. Tu recevras un lien privé à transmettre à chaque gérant de stand.</p><label className="field-label">E-mails des contrôleurs de billets<input type="text" inputMode="email" value={controllerEmails} onChange={(event) => setControllerEmails(event.target.value)} placeholder="controleur@exemple.com, autre@exemple.com" maxLength={500}/></label><p className="muted">Les contrôleurs doivent d’abord créer leur compte my.event. Sépare leurs e-mails par des virgules.</p></>}
+      {step === 5 && <><PageHeading eyebrow="STANDS NUMÉRIQUES" title="Ajoute les stands de l’événement" description="Ajoute chaque stand séparément. Son gérant recevra le lien privé pour écrire le menu."/><div className="stand-builder">{standDrafts.map((stand, index) => <div className="stand-draft-card" key={index}><label className="field-label">Nom du stand<input value={stand.name} onChange={(event) => setStandDrafts((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, name: event.target.value } : row))} placeholder="Ex. Chez Mama K" maxLength={60}/></label><label className="field-label">E-mail du gérant<input type="email" inputMode="email" autoComplete="email" value={stand.managerEmail} onChange={(event) => setStandDrafts((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, managerEmail: event.target.value } : row))} placeholder="gerant@exemple.com" required/></label><button className="small-action secondary-action" type="button" onClick={() => setStandDrafts((current) => current.filter((_, rowIndex) => rowIndex !== index))}>Supprimer ce stand</button></div>)}<button className="button outline-light full" type="button" disabled={standDrafts.length >= 8} onClick={() => setStandDrafts((current) => [...current, { name: '', managerEmail: '' }])}><Plus size={18}/>Ajouter un stand</button></div><p className="muted">Le gérant pourra modifier le menu, imprimer son QR et valider les commandes. Maximum 8 stands.</p>{ticketRequired ? <><label className="field-label">E-mails des contrôleurs de billets<input type="text" inputMode="email" value={controllerEmails} onChange={(event) => setControllerEmails(event.target.value)} placeholder="controleur@exemple.com, autre@exemple.com" maxLength={500}/></label><p className="muted">Les contrôleurs doivent avoir un compte my.event. Sépare leurs e-mails par des virgules.</p></> : <div className="demo-callout"><ShieldCheck size={17}/> L’événement est en entrée libre : aucun contrôleur ne sera affecté.</div>}</>}
       {step === 6 ? <><div className="success-mark"><Check size={26}/></div><PageHeading eyebrow="RÉCAPITULATIF" title="Prêt à envoyer ?" description={`${eventName || 'Ton événement'} · ${serviceName.trim() ? `${serviceName.trim()} à ${money(Number(servicePriceFc) || 0)} FC · ` : ''}${standNames.trim() ? `${standNames.split(',').filter((name) => name.trim()).length} stand(s) numérique(s) · ` : ''}validation par my.event avant publication.`}/><div className="demo-callout"><ShieldCheck size={17}/> Ton événement sera vérifié avant d’être visible.</div><section className="contact-organizer"><b>Une question avant la validation ?</b><span>Contacte l’équipe my.event :</span><div><a href={`tel:${ORGANIZER_PHONE}`}>+243 974 151 873</a><a href={`mailto:${ORGANIZER_EMAIL}`}>{ORGANIZER_EMAIL}</a></div></section></> : null}
       {step < 6 && <button className="button primary full step-next" onClick={() => { if (step === 4 && serviceName.trim() && !servicePriceFc.trim()) { flash('Indique le prix du service ou retire son nom.'); return; } setStep(step + 1); }}>Continuer <ArrowRight size={18}/></button>}{step === 6 && <button className="button primary full step-next" disabled={submittingEvent} onClick={() => void submitOrganizerEvent()}>{submittingEvent ? 'Envoi…' : 'Envoyer pour validation'} {!submittingEvent && <Check size={18}/>}</button>}
     </main>;
@@ -771,7 +812,7 @@ function App() {
     }
     if (tab === 'wallet') return <main className="main"><PageHeading eyebrow="MON ARGENT" title="Retraits" description="Suivi des revenus réellement confirmés."/><div className="admin-empty">Aucun retrait ou revenu confirmé à afficher pour le moment.</div></main>;
     const organizerEvent = myCreatedEvent || ownEvents[0];
-    return <main className="main"><div className="welcome-row"><div><p className="eyebrow">ESPACE ORGANISATEUR</p><h1>Fais vivre<br/>ton idée.</h1></div><span className="avatar">O</span></div><button className="create-event" onClick={() => setStep(1)}><span><Plus size={24}/></span><b>Créer un événement</b><small>Quelques étapes, c’est tout.</small><ArrowRight className="create-arrow" size={19}/></button><div className="section-title"><div><p className="eyebrow">'TES ÉVÉNEMENTS'</p><h2>En cours</h2></div></div>{organizerEvent ? (authToken ? ownEvents : [organizerEvent]).map((event) => <div className="list-card" key={event.id}><div className="mini-art" style={{ background: event.color }}>{event.art}</div><div className="transaction-copy"><b>{event.title}</b><small>{event.attendees}</small></div><span className="status-pill">{event.category === 'PUBLISHED' ? 'En ligne' : event.category === 'PENDING_REVIEW' ? 'En vérification' : event.category}</span>{authToken && event.id && <button className="small-action" disabled={commerceBusy === event.id} onClick={() => void createInvitation(event.id)}>{commerceBusy === event.id ? 'Création…' : 'Inviter'}</button>}</div>) : <div className="admin-empty">Aucun événement pour le moment. Crée ton premier événement.</div>}{standLinks.length > 0 && <section className="stand-links"><div className="section-title"><div><p className="eyebrow">LIENS À PARTAGER</p><h2>Stands numériques</h2></div></div>{standLinks.map((stand) => <div className="list-card" key={stand.id}><div className="transaction-icon"><Menu size={18}/></div><div className="transaction-copy"><b>{stand.name}</b><small>Partage la page publique et envoie le lien privé au gérant.</small></div><a className="small-action" href={stand.publicUrl} target="_blank" rel="noreferrer">Page publique</a><button className="small-action" onClick={() => { void navigator.clipboard.writeText(stand.managerUrl); flash(`Lien privé copié pour ${stand.name}.`); }}>Copier le lien gérant</button></div>)}</section>}</main>;
+    return <main className="main"><div className="welcome-row"><div><p className="eyebrow">ESPACE ORGANISATEUR</p><h1>Fais vivre<br/>ton idée.</h1></div><span className="avatar">O</span></div><button className="create-event" onClick={() => setStep(1)}><span><Plus size={24}/></span><b>Créer un événement</b><small>Quelques étapes, c’est tout.</small><ArrowRight className="create-arrow" size={19}/></button><div className="section-title"><div><p className="eyebrow">'TES ÉVÉNEMENTS'</p><h2>En cours</h2></div></div>{organizerEvent ? (authToken ? ownEvents : [organizerEvent]).map((event) => <div className="list-card" key={event.id}><div className="mini-art" style={{ background: event.color }}>{event.art}</div><div className="transaction-copy"><b>{event.title}</b><small>{event.attendees}</small></div><span className="status-pill">{event.category === 'PUBLISHED' ? 'En ligne' : event.category === 'PENDING_REVIEW' ? 'En vérification' : event.category}</span>{authToken && event.id && <button className="small-action" disabled={commerceBusy === event.id} onClick={() => void createInvitation(event.id)}>{commerceBusy === event.id ? 'Création…' : 'Inviter'}</button>}</div>) : <div className="admin-empty">Aucun événement pour le moment. Crée ton premier événement.</div>}{standLinks.length > 0 && <section className="stand-links"><div className="section-title"><div><p className="eyebrow">LIENS À PARTAGER</p><h2>Stands numériques</h2></div></div>{standLinks.map((stand) => <div className="list-card" key={stand.id}><div className="transaction-icon"><Menu size={18}/></div><div className="transaction-copy"><b>{stand.name}</b><small>{stand.emailSent ? `Invitation envoyée à ${stand.managerEmail}.` : `Transmets ce lien privé au gérant ${stand.managerEmail} pour activer son espace.`}</small></div><a className="small-action" href={stand.publicUrl} target="_blank" rel="noreferrer">Page publique</a><button className="small-action" onClick={() => { void navigator.clipboard.writeText(stand.managerUrl); flash(`Lien privé copié pour ${stand.name}.`); }}>Copier le lien gérant</button></div>)}</section>}</main>;
   }
 
   function renderVendor() {
@@ -798,7 +839,20 @@ function App() {
       </>}
       {tab === 'admin-payments' && <AdminItem title="Paiements" detail="Le relevé des paiements n’est pas encore disponible." icon={<Wallet/>}/>}
       {tab === 'admin-income' && <AdminItem title="Revenus" detail="Le rapport des revenus n’est pas encore disponible." icon={<CreditCard/>}/>}
-      {tab === 'admin-settings' && <><AdminItem title="GeniusPay" detail="Environnement production configuré · paiement réel à valider." icon={<CreditCard/>}/><AdminItem title="Règles et commissions" detail="Paramètres avancés" icon={<Menu/>}/></>}
+      {tab === 'admin-settings' && <>
+        <AdminItem title="GeniusPay" detail="Environnement production configuré · paiement réel à valider." icon={<CreditCard/>}/>
+        <section className="commission-settings">
+          <div className="section-title"><div><p className="eyebrow">TRANSACTIONS</p><h2>Règles de commission</h2></div><button className="small-action" onClick={() => void loadCommissionRules()}>Actualiser</button></div>
+          <p className="muted">Les taux commencent à 0 % et restent inactifs. Pour les ventes, la commission est déduite du revenu de l’organisateur ou du gérant. Pour les dépôts et remboursements, elle est déduite du montant crédité.</p>
+          {commissionRules.map((rule) => <div className="commission-rule-card" key={rule.transactionKind}>
+            <div><b>{commissionKindLabel(rule.transactionKind)}</b><small>{rule.isActive ? 'Règle active' : 'Aucune commission prélevée'}</small></div>
+            <label className="commission-rate">Taux (%)<input type="number" min="0" max="99.99" step="0.01" value={rule.rateBps / 100} onChange={(event) => { const value = Number(event.target.value); setCommissionRules((current) => current.map((item) => item.transactionKind === rule.transactionKind ? { ...item, rateBps: Math.max(0, Math.min(9999, Math.round((Number.isFinite(value) ? value : 0) * 100))) } : item)); }}/></label>
+            <label className="commission-active"><input type="checkbox" checked={rule.isActive} onChange={(event) => setCommissionRules((current) => current.map((item) => item.transactionKind === rule.transactionKind ? { ...item, isActive: event.target.checked } : item))}/> Actif</label>
+            <button className="small-action" disabled={adminBusyId === 'commission-' + rule.transactionKind} onClick={() => void saveCommissionRule(rule.transactionKind)}>{adminBusyId === 'commission-' + rule.transactionKind ? 'Enregistrement…' : 'Enregistrer'}</button>
+          </div>)}
+          {!commissionRules.length && <div className="admin-empty">Connecte-toi à l’API pour charger les règles de commission.</div>}
+        </section>
+      </>}
     </main>;
   }
 
@@ -810,7 +864,7 @@ function App() {
   };
 
   const standSlug = new URLSearchParams(window.location.search).get('stand');
-  if (standSlug && authToken) return <StandPortal slug={standSlug}/>;
+  if (standSlug) return <StandPortal slug={standSlug}/>;
 
   return <div className="app-shell"><header className="topbar"><button className="brand-button" onClick={() => { setSelectedEvent(null); setStep(0); setTab(defaultTab(role)); }}><BrandMark/><span>my<span className="brand-dot">.</span>event</span></button><div className="top-actions">{DEMO_MODE && !apiAvailable && <span className="connection-pill demo-mode">MODE DÉMO</span>}{authToken && <><button className="role-switch" onClick={() => setShowRoles(!showRoles)}>{roleNames[role]} <ChevronDown size={16}/></button>{showRoles && <div className="role-menu">{(Object.keys(roleNames) as Role[]).filter((key) => authRoles.includes(toApiRole(key)) || (key === 'organizer' && (authRoles.includes('USER') || authRoles.includes('ORGANIZER'))) || (key === 'client' && authRoles.includes('USER'))).map((key) => <button key={key} onClick={() => switchRole(key)} className={role === key ? 'active' : ''}>{roleNames[key]}</button>)}</div>}</>}<button className="avatar top-avatar" aria-label={authToken ? 'Se déconnecter' : 'Se connecter'} onClick={() => { if (authToken) { localStorage.removeItem('my-event-token'); setAuthToken(''); setAuthRoles([]); setRole('client'); setTab('events'); flash('Tu es déconnecté.'); } else setLoginOpen(true); }}>{authToken ? '✓' : 'M'}</button></div></header>
     {!isOnline && <div className="offline-banner" role="status">Hors ligne · les événements et billets enregistrés restent disponibles. Les paiements et validations sont suspendus.</div>}
@@ -824,13 +878,23 @@ function App() {
   </div>;
 }
 
+function commissionKindLabel(kind: string) {
+  return ({
+    TOP_UP: 'Dépôts E-Bucks',
+    TICKET_PURCHASE: 'Achats de billets',
+    SERVICE_PURCHASE: 'Achats de services',
+    STAND_PAYMENT: 'Commandes de stands',
+    REFUND: 'Remboursements',
+  } as Record<string, string>)[kind] || kind;
+}
+
 function defaultTab(role: Role) { return role === 'client' ? 'events' : role === 'organizer' ? 'my-event' : role === 'vendor' ? 'stand' : role === 'admin' ? 'admin-events' : 'controller'; }
 function toApiRole(role: Role) { return ({ client: 'USER', organizer: 'ORGANIZER', vendor: 'VENDOR', controller: 'CONTROLLER', admin: 'ADMIN' } as const)[role]; }
 function toUiRole(role: string): Role | undefined { return ({ USER: 'client', ORGANIZER: 'organizer', VENDOR: 'vendor', CONTROLLER: 'controller', ADMIN: 'admin' } as const)[role as 'USER' | 'ORGANIZER' | 'VENDOR' | 'CONTROLLER' | 'ADMIN']; }
 
 function BrandMark() { return <span className="brand-mark"><i/><i/><i/><i/></span>; }
 function PageHeading({eyebrow,title,description}:{eyebrow:string;title:string;description?:string}) { return <div className="page-heading"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1>{description && <p className="muted">{description}</p>}</div>; }
-function EventCard({event,onClick}:{event:EventItem;onClick:()=>void}) { return <article className="event-card"><button className="event-art" onClick={onClick} style={{ '--art': event.color } as React.CSSProperties}>{(event.photos?.[0] || event.coverUrl) && <img className="event-cover-image" src={event.photos?.[0] || event.coverUrl || ''} alt=""/>}<span className="art-spark">{event.art}</span><span className="category">{event.category}</span><span className="art-copy">{event.attendees}</span></button><div className="event-card-copy"><h3>{event.title}</h3><p><CalendarDays size={14}/>{event.date}</p><p><MapPin size={14}/>{event.location}</p><div className="event-card-bottom"><span>Dès <b>{money(event.price)} FC</b></span><button onClick={onClick} aria-label={`Voir ${event.title}`}><ArrowRight size={17}/></button></div></div></article>; }
+function EventCard({event,onClick}:{event:EventItem;onClick:()=>void}) { return <article className="event-card"><button className="event-art" onClick={onClick} style={{ '--art': event.color } as React.CSSProperties}>{(event.photos?.[0] || event.coverUrl) && <img className="event-cover-image" src={event.photos?.[0] || event.coverUrl || ''} alt=""/>}<span className="art-spark">{event.art}</span><span className="category">{event.category}</span><span className="art-copy">{event.attendees}</span></button><div className="event-card-copy"><h3>{event.title}</h3><p><CalendarDays size={14}/>{event.date}</p><p><MapPin size={14}/>{event.location}</p><div className="event-card-bottom"><span>{event.ticketRequired === false ? 'Entrée libre' : <>Dès <b>{money(event.price)} FC</b></>}</span><button onClick={onClick} aria-label={`Voir ${event.title}`}><ArrowRight size={17}/></button></div></div></article>; }
 function TicketCard({ticket,event,onBack,onRefund}:{ticket:TicketItem;event?:EventItem;onBack?:()=>void;onRefund?:()=>void}) { const refunded = ticket.status === 'REFUNDED'; return <div className="ticket-card"><div className="ticket-card-top"><div><span className="category ticket-category">BILLET {ticket.type.toUpperCase()}</span><h2>{event?.title || ticket.eventTitle || 'Événement my.event'}</h2><p>{event?.date || ticket.eventDate || 'Date à confirmer'}</p></div><span className="ticket-status">{refunded ? <X size={13}/> : ticket.used ? <X size={13}/> : <Check size={13}/>} {refunded ? 'Remboursé' : ticket.used ? 'Déjà utilisé' : 'Valide'}</span></div>{refunded ? <div className="qr-panel"><small>Ce billet ne peut plus servir à l’entrée.</small></div> : <div className="qr-panel"><QrCode value={ticket.qrCode || ticket.id}/><small>{ticket.id}</small></div>}<div className="ticket-card-bottom"><span>{event?.location || ticket.location || 'Kinshasa'}</span><b>{money(ticket.price)} FC</b></div>{onRefund && <button className="text-button full" onClick={onRefund}>Demander un remboursement</button>}{onBack && <button className="button primary full ticket-back" onClick={onBack}>Voir mes billets</button>}<div className="demo-stamp">{ticket.id.startsWith('ME-') ? 'DÉMONSTRATION' : 'BILLET SÉCURISÉ'}</div></div>; }
 function QrCode({value}:{value:string}) { const modules = useMemo(() => makeTicketQr(value), [value]); const size = modules.length; const path = modules.flatMap((row,y) => row.flatMap((dark,x) => dark ? [`M${x+4} ${y+4}h1v1h-1z`] : [])).join(''); return <svg className="qr-code" role="img" aria-label="QR du billet" viewBox={`0 0 ${size+8} ${size+8}`}><rect width={size+8} height={size+8} fill="white"/><path d={path} fill="#11131a"/></svg>; }
 function QrScanner({onCode,onCancel}:{onCode:(code:string)=>void;onCancel:()=>void}) {

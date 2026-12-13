@@ -12,7 +12,9 @@
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
+    "vercel-build": "node scripts/vercel-build.mjs",
     "storage:migrate-event-photos": "node --env-file=.env --import tsx server/storage/migrate-event-photos.ts",
     "android:add": "cap add android",
     "android:sync": "npm run build && cap sync android"

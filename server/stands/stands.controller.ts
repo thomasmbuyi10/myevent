@@ -12,7 +12,7 @@ export class OrganizerStandsController {
 
   @Post()
   @Roles(Role.USER, Role.ORGANIZER, Role.ADMIN)
-  create(@Req() request: AuthenticatedRequest, @Param('eventId') eventId: string, @Body() body: { names?: string[] }) {
+  create(@Req() request: AuthenticatedRequest, @Param('eventId') eventId: string, @Body() body: { stands?: Array<{ name?: string; managerEmail?: string }> }) {
     return this.stands.createForEvent(request.user.sub, eventId, body);
   }
 }
@@ -26,9 +26,44 @@ export class StandsController {
     return this.stands.publicStand(slug);
   }
 
+  @Post(':slug/orders')
+  @UseGuards(JwtAuthGuard)
+  createOrder(@Req() request: AuthenticatedRequest, @Param('slug') slug: string, @Body() body: { items?: Array<{ itemId?: string; quantity?: number }>; idempotencyKey?: string }) {
+    return this.stands.createOrder(request.user.sub, slug, body);
+  }
+
+  @Get(':slug/orders/:orderId')
+  @UseGuards(JwtAuthGuard)
+  customerOrder(@Req() request: AuthenticatedRequest, @Param('slug') slug: string, @Param('orderId') orderId: string) {
+    return this.stands.customerOrderStatus(request.user.sub, slug, orderId);
+  }
+
+  @Post(':slug/orders/:orderId/cancel')
+  @UseGuards(JwtAuthGuard)
+  cancelOrder(@Req() request: AuthenticatedRequest, @Param('slug') slug: string, @Param('orderId') orderId: string) {
+    return this.stands.cancelOrder(request.user.sub, slug, orderId);
+  }
+
   @Get(':slug/manage')
   manage(@Param('slug') slug: string, @Headers('x-stand-manager-token') token = '') {
     return this.stands.manageStand(slug, token);
+  }
+
+  @Post(':slug/manage/claim')
+  @UseGuards(JwtAuthGuard)
+  claimManager(@Req() request: AuthenticatedRequest, @Param('slug') slug: string, @Headers('x-stand-manager-token') token = '') {
+    return this.stands.claimManager(slug, token, request.user.sub);
+  }
+
+  @Get(':slug/manage/orders')
+  pendingOrders(@Param('slug') slug: string, @Headers('x-stand-manager-token') token = '') {
+    return this.stands.pendingOrders(slug, token);
+  }
+
+  @Post(':slug/manage/orders/:orderId/confirm')
+  @UseGuards(JwtAuthGuard)
+  confirmOrder(@Req() request: AuthenticatedRequest, @Param('slug') slug: string, @Param('orderId') orderId: string, @Headers('x-stand-manager-token') token = '') {
+    return this.stands.confirmOrder(request.user.sub, slug, token, orderId);
   }
 
   @Patch(':slug/manage')

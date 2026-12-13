@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketStatus, TransactionKind, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { calculateCommission, creditWallet, recordCommission } from '../commerce/commission.js';
 
 @Injectable()
 export class TicketsService {
@@ -135,9 +136,13 @@ export class TicketsService {
         data: { status: PaymentStatus.CONFIRMED, confirmedAt: new Date() },
       });
       if (!confirmed.count) return;
-      const wallet = await tx.wallet.update({ where: { userId: payment.userId }, data: { balance: { increment: payment.amountFc } }, select: { id: true } });
-      const transaction = await tx.transaction.create({ data: { userId: payment.userId, paymentId: payment.id, kind: TransactionKind.TOP_UP, amountFc: payment.amountFc, status: TransactionStatus.CONFIRMED, summary: 'Dépôt Mobile Money confirmé · GeniusPay' } });
-      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: payment.amountFc, kind: TransactionKind.TOP_UP, note: `Dépôt Mobile Money · ${payment.payerPhone || 'GeniusPay'}` } });
+      const commission = await calculateCommission(tx, TransactionKind.TOP_UP, payment.amountFc);
+      const creditedFc = payment.amountFc - commission.amountFc;
+      if (creditedFc <= 0) throw new BadRequestException('La commission configurée dépasse ce dépôt.');
+      const wallet = await tx.wallet.update({ where: { userId: payment.userId }, data: { balance: { increment: creditedFc } }, select: { id: true } });
+      const transaction = await tx.transaction.create({ data: { userId: payment.userId, paymentId: payment.id, kind: TransactionKind.TOP_UP, amountFc: creditedFc, status: TransactionStatus.CONFIRMED, summary: 'Dépôt Mobile Money confirmé · GeniusPay' } });
+      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: creditedFc, kind: TransactionKind.TOP_UP, note: `Dépôt Mobile Money · ${payment.payerPhone || 'GeniusPay'}` } });
+      await recordCommission(tx, payment.id, TransactionKind.TOP_UP, payment.amountFc, commission.rateBps, commission.amountFc);
     }, { isolationLevel: 'Serializable' });
     return { received: true };
   }
@@ -205,12 +210,34 @@ export class TicketsService {
       const reserved = await tx.ticket.updateMany({ where: { id: ticket.id, buyerId: userId, status: TicketStatus.VALID }, data: { status: TicketStatus.REFUNDED } });
       if (!reserved.count) throw new ConflictException('Ce billet a déjà été utilisé ou remboursé.');
       await tx.payment.update({ where: { id: paymentId }, data: { status: PaymentStatus.REFUNDED } });
+      const originalCommission = await tx.commissionEntry.findUnique({ where: { sourceId: paymentId } });
+      const sellerAmount = amountFc - (originalCommission?.amountFc || 0);
+      const refundCommission = await calculateCommission(tx, TransactionKind.REFUND, amountFc);
+      const refundedAmount = amountFc - refundCommission.amountFc;
+      if (refundedAmount < 0) throw new ConflictException('La commission configurée dépasse le remboursement.');
+      if (sellerAmount > 0) {
+        const sellerDebit = await tx.wallet.updateMany({
+          where: { userId: ticket.event.organizerId, balance: { gte: sellerAmount } },
+          data: { balance: { decrement: sellerAmount } },
+        });
+        if (!sellerDebit.count) throw new ConflictException('Le remboursement attend le règlement du portefeuille de l’organisateur.');
+        const sellerWallet = await tx.wallet.findUniqueOrThrow({ where: { userId: ticket.event.organizerId }, select: { id: true } });
+        const sellerTransaction = await tx.transaction.create({ data: { userId: ticket.event.organizerId, kind: TransactionKind.REFUND, amountFc: -sellerAmount, status: TransactionStatus.CONFIRMED, summary: 'Annulation billet · ' + ticket.event.name } });
+        await tx.ledgerEntry.create({ data: { walletId: sellerWallet.id, transactionId: sellerTransaction.id, amountFc: -sellerAmount, kind: TransactionKind.REFUND, note: 'Annulation billet · ' + ticket.event.name } });
+      }
+      if (originalCommission?.amountFc) {
+        await tx.commissionEntry.create({ data: {
+          sourceId: 'ticket-refund-fee-' + ticket.id, transactionKind: TransactionKind.REFUND,
+          grossFc: amountFc, amountFc: -originalCommission.amountFc, rateBps: originalCommission.rateBps,
+        } });
+      }
       const refundPayment = await tx.payment.create({ data: { userId, amountFc, provider: PaymentProvider.EBUCKS, status: PaymentStatus.CONFIRMED, idempotencyKey: `refund-${ticket.id}`, confirmedAt: new Date() } });
       await tx.refund.create({ data: { paymentId: refundPayment.id, amountFc, reason: 'Remboursement E-Bucks avant événement', status: PaymentStatus.REFUNDED } });
-      const wallet = await tx.wallet.update({ where: { userId }, data: { balance: { increment: amountFc } }, select: { id: true } });
-      const transaction = await tx.transaction.create({ data: { userId, paymentId: refundPayment.id, kind: TransactionKind.REFUND, amountFc, status: TransactionStatus.CONFIRMED, summary: `Remboursement · ${ticket.event.name}` } });
-      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc, kind: TransactionKind.REFUND, note: `Remboursement · ${ticket.event.name}` } });
-      return { refunded: true, ticketId: ticket.id, amountFc };
+      const wallet = await tx.wallet.update({ where: { userId }, data: { balance: { increment: refundedAmount } }, select: { id: true } });
+      const transaction = await tx.transaction.create({ data: { userId, paymentId: refundPayment.id, kind: TransactionKind.REFUND, amountFc: refundedAmount, status: TransactionStatus.CONFIRMED, summary: 'Remboursement · ' + ticket.event.name } });
+      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: refundedAmount, kind: TransactionKind.REFUND, note: 'Remboursement · ' + ticket.event.name } });
+      await recordCommission(tx, refundPayment.id, TransactionKind.REFUND, amountFc, refundCommission.rateBps, refundCommission.amountFc);
+      return { refunded: true, ticketId: ticket.id, amountFc: refundedAmount, commissionFc: refundCommission.amountFc };
     }, { isolationLevel: 'Serializable' });
   }
 
@@ -231,6 +258,11 @@ export class TicketsService {
           throw new NotFoundException('Ce billet n’est plus disponible.');
         }
         if (ticketType.soldCount >= ticketType.quantity) throw new ConflictException('Toutes les places sont vendues.');
+        const sellerId = ticketType.event.organizerId;
+        if (sellerId === userId) throw new ConflictException('Tu ne peux pas acheter ton propre billet.');
+        const commission = await calculateCommission(tx, TransactionKind.TICKET_PURCHASE, ticketType.priceFc);
+        const sellerAmount = ticketType.priceFc - commission.amountFc;
+        if (sellerAmount < 0 || (ticketType.priceFc > 0 && sellerAmount === 0)) throw new BadRequestException('La commission configurée dépasse le montant de ce billet.');
 
         const walletUpdate = await tx.wallet.updateMany({
           where: { userId, balance: { gte: ticketType.priceFc } },
@@ -252,6 +284,8 @@ export class TicketsService {
         });
         const transaction = await tx.transaction.create({ data: { userId, paymentId: payment.id, kind: TransactionKind.TICKET_PURCHASE, amountFc: -ticketType.priceFc, status: TransactionStatus.CONFIRMED, summary: `Billet · ${ticketType.event.name}` } });
         await tx.ledgerEntry.create({ data: { walletId: (await tx.wallet.findUniqueOrThrow({ where: { userId }, select: { id: true } })).id, transactionId: transaction.id, amountFc: -ticketType.priceFc, kind: TransactionKind.TICKET_PURCHASE, note: `Billet · ${ticketType.event.name}` } });
+        await creditWallet(tx, sellerId, sellerAmount, TransactionKind.TICKET_PURCHASE, 'Vente de billet · ' + ticketType.event.name);
+        await recordCommission(tx, payment.id, TransactionKind.TICKET_PURCHASE, ticketType.priceFc, commission.rateBps, commission.amountFc);
         return created;
       }, { isolationLevel: 'Serializable' });
       return this.ticketReceipt(ticket, false);

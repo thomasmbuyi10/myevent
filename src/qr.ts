@@ -1,26 +1,26 @@
-const VERSION = 3;
-const SIZE = VERSION * 4 + 17;
-const DATA_CODEWORDS = 55;
-const ECC_CODEWORDS = 15;
-
 export function makeTicketQr(value: string): boolean[][] {
   const bytes = Array.from(new TextEncoder().encode(value));
-  if (bytes.length > 53) throw new Error('Le code du billet est trop long pour le QR.');
+  const version = bytes.length <= 53 ? 3 : 5;
+  const dataCodewords = version === 3 ? 55 : 108;
+  const eccCodewords = version === 3 ? 15 : 26;
+  const alignment = version === 3 ? [6, 22] : [6, 30];
+  const size = version * 4 + 17;
+  if (bytes.length > dataCodewords - 2) throw new Error('Le contenu est trop long pour le QR.');
   const payload: number[] = [];
   appendBits(payload, 0b0100, 4);
   appendBits(payload, bytes.length, 8);
   for (const byte of bytes) appendBits(payload, byte, 8);
-  appendBits(payload, 0, Math.min(4, DATA_CODEWORDS * 8 - payload.length));
+  appendBits(payload, 0, Math.min(4, dataCodewords * 8 - payload.length));
   while (payload.length % 8) payload.push(0);
   const data = bitsToBytes(payload);
-  for (let pad = 0; data.length < DATA_CODEWORDS; pad++) data.push(pad % 2 === 0 ? 0xec : 0x11);
-  const codewords = [...data, ...reedSolomonRemainder(data, ECC_CODEWORDS)];
+  for (let pad = 0; data.length < dataCodewords; pad++) data.push(pad % 2 === 0 ? 0xec : 0x11);
+  const codewords = [...data, ...reedSolomonRemainder(data, eccCodewords)];
   const bits = codewords.flatMap((byte) => Array.from({ length: 8 }, (_, index) => (byte >>> (7 - index)) & 1));
 
-  const modules = Array.from({ length: SIZE }, () => Array<boolean>(SIZE).fill(false));
-  const functionModules = Array.from({ length: SIZE }, () => Array<boolean>(SIZE).fill(false));
+  const modules = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+  const functionModules = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
   const setFunction = (x: number, y: number, dark: boolean) => {
-    if (x >= 0 && x < SIZE && y >= 0 && y < SIZE) {
+    if (x >= 0 && x < size && y >= 0 && y < size) {
       modules[y][x] = dark;
       functionModules[y][x] = true;
     }
@@ -33,14 +33,14 @@ export function makeTicketQr(value: string): boolean[][] {
     }
   };
   finder(0, 0);
-  finder(SIZE - 7, 0);
-  finder(0, SIZE - 7);
+  finder(size - 7, 0);
+  finder(0, size - 7);
 
-  for (let i = 8; i < SIZE - 8; i++) {
+  for (let i = 8; i < size - 8; i++) {
     setFunction(i, 6, i % 2 === 0);
     setFunction(6, i, i % 2 === 0);
   }
-  for (const centerY of [6, 22]) for (const centerX of [6, 22]) {
+  for (const centerY of alignment) for (const centerX of alignment) {
     if (centerX === 6 && centerY === 6) continue;
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
       setFunction(centerX + dx, centerY + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
@@ -49,10 +49,10 @@ export function makeTicketQr(value: string): boolean[][] {
 
   drawFormatBits(modules, functionModules);
   let bitIndex = 0;
-  for (let right = SIZE - 1; right >= 1; right -= 2) {
+  for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5;
-    for (let offset = 0; offset < SIZE; offset++) {
-      const y = (right + 1) % 4 < 2 ? SIZE - 1 - offset : offset;
+    for (let offset = 0; offset < size; offset++) {
+      const y = (right + 1) % 4 < 2 ? size - 1 - offset : offset;
       for (let side = 0; side < 2; side++) {
         const x = right - side;
         if (functionModules[y][x]) continue;

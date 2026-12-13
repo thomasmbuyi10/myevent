@@ -24,6 +24,12 @@ enum EventStatus {
   CANCELLED
 }
 
+enum StandOrderStatus {
+  AWAITING_VENDOR
+  CONFIRMED
+  CANCELLED
+}
+
 enum TicketStatus {
   VALID
   USED
@@ -93,6 +99,8 @@ model User {
   claims         Invitation[]      @relation("InvitationClaimant")
   staffEntries   EventStaff[]
   managedStands  Stand[]
+  standOrdersPlaced StandOrder[] @relation("StandOrderCustomer")
+  standOrdersManaged StandOrder[] @relation("StandOrderManager")
   scans          ScanRecord[]
   auditEntries   AuditLog[]         @relation("AuditActor")
   temporary      TemporaryAccount?
@@ -144,6 +152,7 @@ model Event {
   coverUrl      String?
   photos        String[]       @default([])
   status        EventStatus    @default(DRAFT)
+  ticketRequired Boolean       @default(true)
   reviewedAt    DateTime?
   reviewNote    String?
   createdAt     DateTime       @default(now())
@@ -231,6 +240,7 @@ model Stand {
   id               String      @id @default(cuid())
   eventId          String
   managerId        String?
+  managerEmail     String?
   name             String
   slug             String      @unique
   managerTokenHash String      @unique
@@ -242,6 +252,7 @@ model Stand {
   manager          User?       @relation(fields: [managerId], references: [id], onDelete: SetNull)
   services         Service[]
   items            StandItem[]
+  orders           StandOrder[]
 
   @@index([eventId, isActive])
 }
@@ -256,6 +267,7 @@ model StandItem {
   isAvailable Boolean  @default(true)
   createdAt   DateTime @default(now())
   stand       Stand    @relation(fields: [standId], references: [id], onDelete: Cascade)
+  orderItems  StandOrderItem[]
 
   @@index([standId, isAvailable])
 }
@@ -327,6 +339,7 @@ model Payment {
   refund            Refund?
   withdrawal        Withdrawal?
   transaction       Transaction?
+  standOrder        StandOrder?
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
@@ -373,6 +386,64 @@ model Commission {
   rateBps   Int
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
+}
+
+model CommissionRule {
+  transactionKind TransactionKind @id
+  rateBps         Int             @default(0)
+  isActive        Boolean         @default(false)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+}
+
+model CommissionEntry {
+  id              String          @id @default(cuid())
+  sourceId        String          @unique
+  transactionKind TransactionKind
+  grossFc         Int
+  amountFc        Int
+  rateBps         Int
+  createdAt       DateTime        @default(now())
+
+  @@index([transactionKind, createdAt])
+}
+
+model StandOrder {
+  id             String           @id @default(cuid())
+  standId        String
+  customerId     String
+  paymentId      String           @unique
+  status         StandOrderStatus @default(AWAITING_VENDOR)
+  amountFc       Int
+  commissionFc   Int              @default(0)
+  commissionRateBps Int           @default(0)
+  vendorAmountFc Int
+  idempotencyKey String           @unique
+  createdAt      DateTime         @default(now())
+  confirmedAt    DateTime?
+  cancelledAt    DateTime?
+  stand          Stand            @relation(fields: [standId], references: [id], onDelete: Cascade)
+  customer       User             @relation("StandOrderCustomer", fields: [customerId], references: [id])
+  manager        User?            @relation("StandOrderManager", fields: [managerId], references: [id], onDelete: SetNull)
+  managerId      String?
+  payment        Payment          @relation(fields: [paymentId], references: [id])
+  items          StandOrderItem[]
+
+  @@index([standId, status, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model StandOrderItem {
+  id           String     @id @default(cuid())
+  orderId      String
+  standItemId  String?
+  name         String
+  unitPriceFc  Int
+  quantity     Int
+  order        StandOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  standItem    StandItem? @relation(fields: [standItemId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
 }
 
 model ScanRecord {

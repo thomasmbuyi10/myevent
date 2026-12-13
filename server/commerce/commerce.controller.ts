@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
@@ -9,6 +9,18 @@ import { CommerceService } from './commerce.service.js';
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class CommerceController {
   constructor(@Inject(CommerceService) private readonly commerce: CommerceService) {}
+
+  @Get('admin/commission-rules')
+  @Roles(Role.ADMIN)
+  listCommissionRules() {
+    return this.commerce.listCommissionRules();
+  }
+
+  @Patch('admin/commission-rules/:kind')
+  @Roles(Role.ADMIN)
+  updateCommissionRule(@Param('kind') kind: string, @Body() body: { rateBps?: number; isActive?: boolean }) {
+    return this.commerce.updateCommissionRule(kind, body);
+  }
 
   @Post('services/purchase')
   @Roles(Role.USER, Role.ORGANIZER, Role.VENDOR, Role.CONTROLLER, Role.ADMIN)
