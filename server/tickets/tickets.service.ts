@@ -4,6 +4,7 @@ import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketCa
 import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateCommission, creditWallet, recordCommission } from '../commerce/commission.js';
 import { normalizeGeniusPayMode, resolveGeniusPayConfig } from './geniuspay.config.js';
+import { buildGeniusPayPaymentRequest } from './geniuspay.request.js';
 
 type GeniusPayResponse = {
   success?: boolean;
@@ -99,12 +100,10 @@ export class TicketsService {
     }
   }
 
-  async createDeposit(userId: string, amountFc: number, inputPhone: string, operator: string, idempotencyKey: string) {
+  async createDeposit(userId: string, amountFc: number, inputPhone: string, idempotencyKey: string) {
     if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un paiement entre 1 000 et 1 000 000 FC.');
     if (!/^[\w-]{8,100}$/.test(idempotencyKey)) throw new BadRequestException('La demande de paiement est invalide.');
     const phone = this.normalizeDepositPhone(inputPhone);
-    const allowedOperators = ['auto', 'ORANGE_COD', 'AIRTEL_COD', 'VODACOM_MPESA_COD'];
-    if (!allowedOperators.includes(operator)) throw new BadRequestException('Choisis un opérateur Mobile Money valide.');
 
     const config = resolveGeniusPayConfig();
     const { apiKey, apiSecret, webhookSecret } = config;
@@ -124,17 +123,8 @@ export class TicketsService {
     const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
     const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || (vercelHost ? `https://${vercelHost}` : 'http://localhost:5173')).replace(/\/$/, '');
     const returnUrl = `${appUrl}/?wallet_payment=${encodeURIComponent(payment.id)}`;
-    const body: Record<string, unknown> = {
-      amount: amountFc,
-      currency: config.currency,
-      payment_method: 'pawapay',
-      description: `Paiement my.event · ${amountFc} FC`,
-      customer: { phone, country: 'CD' },
-      success_url: returnUrl,
-      error_url: returnUrl,
-      metadata: { payment_id: payment.id, user_id: userId, amount_fc: amountFc },
-    };
-    if (operator !== 'auto') body.mmo_provider = operator;
+    // GeniusPay's recommended auto-routing infers country, currency and provider from the international phone.
+    const body = buildGeniusPayPaymentRequest({ amountFc, phone, returnUrl, paymentId: payment.id, userId });
 
     try {
       const paymentsUrl = `${config.baseUrl}/payments`;
@@ -260,7 +250,7 @@ export class TicketsService {
       const fieldErrors = Object.entries(allFieldErrors)
         .flatMap(([field, messages]) => (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`))
         .join('; ');
-      const details = payload.error?.message || fieldErrors;
+      const details = fieldErrors || payload.error?.message || payload.message;
       return `GeniusPay refuse les données du paiement${details ? ` : ${this.safeProviderMessage(details)}` : ' (HTTP 422). Vérifie le montant, la devise, le numéro et l’opérateur.'}`;
     }
     const providerMessage = payload.error?.message || payload.message;
