@@ -196,6 +196,8 @@ function App() {
       .then(({ version }) => {
         if (!version) return;
         setAppVersion(version);
+        const bundledVersion = import.meta.env.VITE_APP_BUILD_VERSION;
+        if (bundledVersion && bundledVersion !== version) setUpdateAvailable(true);
         const previous = localStorage.getItem('my-event-version');
         if (previous && previous !== version) setUpdateAvailable(true);
         else if (!previous) localStorage.setItem('my-event-version', version);
