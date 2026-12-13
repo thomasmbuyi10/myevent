@@ -9,6 +9,7 @@ type GeniusPayResponse = {
   success?: boolean;
   message?: string;
   error?: { code?: string; message?: string };
+  errors?: Record<string, string | string[]>;
   data?: {
     reference?: string;
     checkout_url?: string;
@@ -126,16 +127,14 @@ export class TicketsService {
     const body: Record<string, unknown> = {
       amount: amountFc,
       currency: config.currency,
+      payment_method: 'pawapay',
       description: `Dépôt my.event · ${amountFc} FC`,
       customer: { phone, country: 'CD' },
       success_url: returnUrl,
       error_url: returnUrl,
       metadata: { payment_id: payment.id, user_id: userId, amount_fc: amountFc },
     };
-    if (operator !== 'auto') {
-      body.payment_method = 'pawapay';
-      body.mmo_provider = operator;
-    }
+    if (operator !== 'auto') body.mmo_provider = operator;
 
     try {
       const paymentsUrl = `${config.baseUrl}/payments`;
@@ -256,7 +255,13 @@ export class TicketsService {
       return 'Le compte marchand GeniusPay est inactif. Active-le dans le tableau de bord GeniusPay.';
     }
     if (code === 'COUNTRY_NOT_SUPPORTED') return 'GeniusPay ne prend pas en charge le pays ou l’opérateur choisi.';
-    if (code === 'VALIDATION_ERROR') return `GeniusPay refuse les données du dépôt${payload.error?.message ? ` : ${this.safeProviderMessage(payload.error.message)}` : '.'}`;
+    if (code === 'VALIDATION_ERROR' || status === 422) {
+      const fieldErrors = Object.entries(payload.errors || {})
+        .flatMap(([field, messages]) => (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`))
+        .join('; ');
+      const details = payload.error?.message || fieldErrors;
+      return `GeniusPay refuse les données du dépôt${details ? ` : ${this.safeProviderMessage(details)}` : ' (HTTP 422). Vérifie le montant, la devise, le numéro et l’opérateur.'}`;
+    }
     const providerMessage = payload.error?.message || payload.message;
     if (providerMessage) return `GeniusPay (${status}) : ${this.safeProviderMessage(providerMessage)}`;
     return `GeniusPay a refusé la demande (HTTP ${status}). Vérifie les clés, le compte marchand et la devise.`;
