@@ -4,23 +4,31 @@ import { buildGeniusPayPaymentRequest, GENIUSPAY_OPERATORS } from '../server/tic
 import { buildGeniusPayReturnUrl, resolveGeniusPayAppOrigin } from '../server/tickets/geniuspay.urls.ts';
 
 const common = {
-  amountFc: 1500,
-  currency: 'CDF',
+  amountFc: 1495,
+  amountUsd: 0.65,
+  inputAmount: 1500,
+  inputCurrency: 'CDF',
   phone: '+243862719972',
   returnUrl: 'https://myevent-topaz.vercel.app/?wallet_payment=payment-id',
   paymentId: 'payment-id',
   userId: 'user-id',
+  usdToFcRate: 2300,
 };
 
-test('GeniusPay auto-routing uses an international DRC number and omits the operator code', () => {
+test('GeniusPay sends DRC top-ups in supported USD and preserves the FC credit quote', () => {
   const request = buildGeniusPayPaymentRequest({ ...common, operator: 'auto' });
-  assert.equal(request.amount, 1500);
-  assert.equal(request.currency, 'CDF');
+  assert.equal(request.amount, 0.65);
+  assert.equal(request.currency, 'USD');
   assert.equal(request.payment_method, 'pawapay');
   assert.deepEqual(request.customer, { phone: '+243862719972', country: 'CD' });
   assert.equal(request.success_url, common.returnUrl);
   assert.equal(request.error_url, common.returnUrl);
-  assert.equal(request.metadata.amount_fc, 1500);
+  assert.equal(request.metadata.amount_fc, 1495);
+  assert.equal(request.metadata.input_amount, 1500);
+  assert.equal(request.metadata.input_currency, 'CDF');
+  assert.equal(request.metadata.provider_amount_usd, 0.65);
+  assert.equal(request.metadata.provider_currency, 'USD');
+  assert.equal(request.metadata.usd_to_fc_rate, 2300);
   assert.equal('mmo_provider' in request, false);
 });
 

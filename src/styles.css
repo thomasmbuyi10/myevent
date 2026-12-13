@@ -29,3 +29,4 @@
 .geniuspay-check small{color:#a6acb8;font-size:10px;overflow-wrap:anywhere}
 .install-help .muted{line-height:1.65}
 @media(max-width:600px){.app-update-banner{top:64px;justify-content:space-between;font-size:11px}.app-update-banner .small-action{white-space:nowrap}.install-entry{width:calc(100% - 36px);margin-top:13px}}
+.deposit-quote{display:flex;flex-direction:column;gap:5px;margin:-3px 0 14px;padding:12px 13px;border:1px solid #46552f;border-radius:11px;background:#1a2117}.deposit-quote b{color:#d9f79c;font-size:13px}.deposit-quote small{color:#b9c0ac;font-size:11px;line-height:1.55}

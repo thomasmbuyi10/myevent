@@ -6,6 +6,7 @@ import { calculateCommission, creditWallet, recordCommission } from '../commerce
 import { normalizeGeniusPayMode, resolveGeniusPayConfig } from './geniuspay.config.js';
 import { buildGeniusPayPaymentRequest, GENIUSPAY_OPERATORS, type GeniusPayOperator } from './geniuspay.request.js';
 import { buildGeniusPayReturnUrl, resolveGeniusPayAppOrigin } from './geniuspay.urls.js';
+import { quoteDeposit, USD_TO_FC_RATE, type DepositCurrency } from '../../src/geniuspay-money.js';
 
 type GeniusPayResponse = {
   success?: boolean;
@@ -101,8 +102,11 @@ export class TicketsService {
     }
   }
 
-  async createDeposit(userId: string, amountFc: number, inputPhone: string, operator: GeniusPayOperator, idempotencyKey: string) {
-    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un paiement entre 1 000 et 1 000 000 FC.');
+  async createDeposit(userId: string, inputAmount: number, inputCurrency: DepositCurrency, inputPhone: string, operator: GeniusPayOperator, idempotencyKey: string) {
+    const quote = quoteDeposit(inputAmount, inputCurrency);
+    if (!quote) throw new BadRequestException(inputCurrency === 'USD'
+      ? 'Choisis un montant en USD à deux décimales, équivalent à 1 000–1 000 000 FC.'
+      : 'Choisis un paiement entre 1 000 et 1 000 000 FC.');
     if (!/^[\w-]{8,100}$/.test(idempotencyKey)) throw new BadRequestException('La demande de paiement est invalide.');
     const phone = this.normalizeDepositPhone(inputPhone);
     if (!(GENIUSPAY_OPERATORS as readonly string[]).includes(operator)) throw new BadRequestException('Choisis un opérateur Mobile Money valide.');
@@ -121,11 +125,18 @@ export class TicketsService {
     const appOrigin = resolveGeniusPayAppOrigin();
 
     const payment = await this.prisma.payment.create({ data: {
-      userId, amountFc, provider: PaymentProvider.GENIUSPAY, status: PaymentStatus.PENDING,
+      userId, amountFc: quote.walletGrossFc, provider: PaymentProvider.GENIUSPAY, status: PaymentStatus.PENDING,
       payerPhone: phone, idempotencyKey,
     } });
     const returnUrl = buildGeniusPayReturnUrl(appOrigin, payment.id);
-    const body = buildGeniusPayPaymentRequest({ amountFc, currency: config.currency, phone, operator, returnUrl, paymentId: payment.id, userId });
+    const body = buildGeniusPayPaymentRequest({
+      amountFc: quote.walletGrossFc,
+      amountUsd: quote.providerAmountUsd,
+      inputAmount: quote.inputAmount,
+      inputCurrency: quote.inputCurrency,
+      usdToFcRate: USD_TO_FC_RATE,
+      phone, operator, returnUrl, paymentId: payment.id, userId,
+    });
 
     try {
       const paymentsUrl = `${config.baseUrl}/payments`;
@@ -136,12 +147,22 @@ export class TicketsService {
         signal: AbortSignal.timeout(15_000),
       });
       const result = await this.readGeniusPayResponse(response);
-      const paymentUrl = result.data?.checkout_url || result.data?.payment_url;
-      if (!response.ok || !result.success || !paymentUrl || !result.data?.reference) {
+      const paymentUrl = result.data?.payment_url || result.data?.checkout_url;
+      if (!response.ok || !result.success || !result.data?.reference) {
         throw new ServiceUnavailableException(this.geniusPayFailureMessage(response.status, result));
       }
       await this.prisma.payment.update({ where: { id: payment.id }, data: { providerReference: result.data.reference, providerCheckoutUrl: paymentUrl } });
-      return { id: payment.id, paymentUrl, status: PaymentStatus.PENDING };
+      return {
+        id: payment.id,
+        paymentUrl,
+        ussdRequested: true,
+        inputAmount: quote.inputAmount,
+        inputCurrency: quote.inputCurrency,
+        amountUsd: quote.providerAmountUsd,
+        amountFc: quote.walletGrossFc,
+        usdToFcRate: USD_TO_FC_RATE,
+        status: PaymentStatus.PENDING,
+      };
     } catch (error) {
       await this.prisma.payment.update({ where: { id: payment.id }, data: { status: PaymentStatus.FAILED } });
       if (error instanceof ServiceUnavailableException) throw error;
@@ -189,12 +210,36 @@ export class TicketsService {
     const webhookAmount = Number(event.data?.amount);
     const webhookCurrency = event.data?.currency;
     const requestedCurrency = config.currency;
+    const webhookMetadata = event.data?.metadata || {};
+    const isUsdTopUp = webhookMetadata.provider_currency === 'USD';
+    const usdTopUpAmount = Number(webhookMetadata.provider_amount_usd);
+    const usdTopUpWalletAmount = Number(webhookMetadata.amount_fc);
+    const usdTopUpRate = Number(webhookMetadata.usd_to_fc_rate);
+    if (isUsdTopUp) {
+      const inputCurrency = webhookMetadata.input_currency;
+      const inputAmount = Number(webhookMetadata.input_amount);
+      const sourceQuote = inputCurrency === 'CDF' || inputCurrency === 'USD'
+        ? quoteDeposit(inputAmount, inputCurrency)
+        : null;
+      const validMetadata = usdTopUpWalletAmount === payment.amountFc
+        && usdTopUpRate === USD_TO_FC_RATE
+        && Number.isFinite(usdTopUpAmount)
+        && usdTopUpAmount > 0
+        && sourceQuote?.walletGrossFc === payment.amountFc
+        && sourceQuote.providerAmountUsd === usdTopUpAmount;
+      const validWebhookCurrency = webhookCurrency === 'USD' || webhookCurrency === 'XOF';
+      const validWebhookAmount = Number.isFinite(webhookAmount) && webhookAmount > 0
+        && (webhookCurrency !== 'USD' || webhookAmount === usdTopUpAmount);
+      if (!validMetadata || !validWebhookCurrency || !validWebhookAmount) {
+        throw new BadRequestException('Le montant ou la devise du paiement ne correspond pas.');
+      }
+    }
     const convertedCdfAmount = requestedCurrency === 'CDF' && webhookCurrency === 'XOF';
-    const validWebhookCurrency = webhookCurrency === requestedCurrency || convertedCdfAmount;
-    const metadataAmount = Number(event.data?.metadata?.amount_fc);
+    const validWebhookCurrency = isUsdTopUp || webhookCurrency === requestedCurrency || convertedCdfAmount;
+    const metadataAmount = Number(webhookMetadata.amount_fc);
     const amountMismatch = convertedCdfAmount
       ? metadataAmount !== payment.amountFc || !Number.isFinite(webhookAmount) || webhookAmount <= 0
-      : webhookAmount !== payment.amountFc;
+      : !isUsdTopUp && webhookAmount !== payment.amountFc;
     if (!validWebhookCurrency || amountMismatch) {
       throw new BadRequestException('Le montant ou la devise du paiement ne correspond pas.');
     }

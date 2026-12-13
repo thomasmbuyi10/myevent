@@ -55,9 +55,12 @@ export class StandsService {
         secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465,
         ...(process.env.SMTP_USER && process.env.SMTP_PASS ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } } : {}),
       });
+      const message = 'Tu es gérant du stand ' + name + '. Ouvre ce lien sécurisé pour ajouter ton menu et tes articles : ' + managerUrl + '. Conserve ce lien privé.';
+      const htmlMessage = message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/\n/g, '<br>');
       await transporter.sendMail({
         from: process.env.SMTP_FROM, to: email, subject: 'Gère le menu de ton stand sur my.event',
-        text: 'Tu es gérant du stand ' + name + '. Ouvre ce lien sécurisé pour ajouter ton menu et tes articles : ' + managerUrl + '. Conserve ce lien privé.',
+        text: message,
+        html: `<p>${htmlMessage}</p>`,
       });
       return true;
     } catch {
