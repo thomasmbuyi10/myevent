@@ -1,20 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildGeniusPayPaymentRequest } from '../server/tickets/geniuspay.request.ts';
+import { buildGeniusPayPaymentRequest, GENIUSPAY_OPERATORS } from '../server/tickets/geniuspay.request.ts';
+import { buildGeniusPayReturnUrl, resolveGeniusPayAppOrigin } from '../server/tickets/geniuspay.urls.ts';
 
-test('GeniusPay DRC auto-routing uses the documented minimal PawaPay payload', () => {
-  const request = buildGeniusPayPaymentRequest({
-    amountFc: 1500,
-    phone: '+243862719972',
-    returnUrl: 'https://myevent-topaz.vercel.app/?wallet_payment=payment-id',
-    paymentId: 'payment-id',
-    userId: 'user-id',
-  });
+const common = {
+  amountFc: 1500,
+  currency: 'CDF',
+  phone: '+243862719972',
+  returnUrl: 'https://myevent-topaz.vercel.app/?wallet_payment=payment-id',
+  paymentId: 'payment-id',
+  userId: 'user-id',
+};
+
+test('GeniusPay auto-routing uses an international DRC number and omits the operator code', () => {
+  const request = buildGeniusPayPaymentRequest({ ...common, operator: 'auto' });
   assert.equal(request.amount, 1500);
+  assert.equal(request.currency, 'CDF');
   assert.equal(request.payment_method, 'pawapay');
-  assert.deepEqual(request.customer, { phone: '+243862719972' });
+  assert.deepEqual(request.customer, { phone: '+243862719972', country: 'CD' });
+  assert.equal(request.success_url, common.returnUrl);
+  assert.equal(request.error_url, common.returnUrl);
   assert.equal(request.metadata.amount_fc, 1500);
-  assert.equal('currency' in request, false);
   assert.equal('mmo_provider' in request, false);
-  assert.equal('country' in request.customer, false);
+});
+
+test('GeniusPay supports M-Pesa, Airtel Money and Orange Money provider codes', () => {
+  assert.deepEqual(GENIUSPAY_OPERATORS, ['auto', 'AIRTEL_COD', 'ORANGE_COD', 'VODACOM_MPESA_COD']);
+  for (const operator of ['AIRTEL_COD', 'ORANGE_COD', 'VODACOM_MPESA_COD']) {
+    assert.equal(buildGeniusPayPaymentRequest({ ...common, operator }).mmo_provider, operator);
+  }
+});
+
+test('GeniusPay strips wrapping quotes from production APP_URL', () => {
+  assert.equal(resolveGeniusPayAppOrigin({ APP_URL: '"https://myevent-topaz.vercel.app"', VERCEL_ENV: 'production' }), 'https://myevent-topaz.vercel.app');
+});
+
+test('GeniusPay falls back to Vercel production host if APP_URL is malformed', () => {
+  assert.equal(resolveGeniusPayAppOrigin({ APP_URL: '"not a url"', VERCEL_PROJECT_PRODUCTION_URL: 'myevent-topaz.vercel.app', VERCEL_ENV: 'production' }), 'https://myevent-topaz.vercel.app');
+});
+
+test('GeniusPay return URLs are valid absolute HTTPS URLs with the wallet payment id', () => {
+  const returnUrl = buildGeniusPayReturnUrl('https://myevent-topaz.vercel.app', 'payment id');
+  const parsed = new URL(returnUrl);
+  assert.equal(parsed.protocol, 'https:');
+  assert.equal(parsed.origin, 'https://myevent-topaz.vercel.app');
+  assert.equal(parsed.searchParams.get('wallet_payment'), 'payment id');
 });

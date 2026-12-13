@@ -4,6 +4,7 @@ import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard.
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { TicketsService } from './tickets.service.js';
+import type { GeniusPayOperator } from './geniuspay.request.js';
 
 @Controller()
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -30,8 +31,8 @@ export class TicketsController {
 
   @Post('wallet/deposits')
   @Roles(Role.USER, Role.ORGANIZER, Role.VENDOR, Role.CONTROLLER, Role.ADMIN)
-  createDeposit(@Req() request: AuthenticatedRequest, @Body() body: { amountFc?: number; phone?: string; idempotencyKey?: string }) {
-    return this.tickets.createDeposit(request.user.sub, body.amountFc ?? 0, body.phone || '', body.idempotencyKey || '');
+  createDeposit(@Req() request: AuthenticatedRequest, @Body() body: { amountFc?: number; phone?: string; operator?: GeniusPayOperator; idempotencyKey?: string }) {
+    return this.tickets.createDeposit(request.user.sub, body.amountFc ?? 0, body.phone || '', body.operator || 'auto', body.idempotencyKey || '');
   }
 
   @Get('wallet/deposits/:id')

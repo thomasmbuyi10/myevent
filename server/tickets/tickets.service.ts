@@ -4,7 +4,8 @@ import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketCa
 import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateCommission, creditWallet, recordCommission } from '../commerce/commission.js';
 import { normalizeGeniusPayMode, resolveGeniusPayConfig } from './geniuspay.config.js';
-import { buildGeniusPayPaymentRequest } from './geniuspay.request.js';
+import { buildGeniusPayPaymentRequest, GENIUSPAY_OPERATORS, type GeniusPayOperator } from './geniuspay.request.js';
+import { buildGeniusPayReturnUrl, resolveGeniusPayAppOrigin } from './geniuspay.urls.js';
 
 type GeniusPayResponse = {
   success?: boolean;
@@ -100,10 +101,11 @@ export class TicketsService {
     }
   }
 
-  async createDeposit(userId: string, amountFc: number, inputPhone: string, idempotencyKey: string) {
+  async createDeposit(userId: string, amountFc: number, inputPhone: string, operator: GeniusPayOperator, idempotencyKey: string) {
     if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un paiement entre 1 000 et 1 000 000 FC.');
     if (!/^[\w-]{8,100}$/.test(idempotencyKey)) throw new BadRequestException('La demande de paiement est invalide.');
     const phone = this.normalizeDepositPhone(inputPhone);
+    if (!(GENIUSPAY_OPERATORS as readonly string[]).includes(operator)) throw new BadRequestException('Choisis un opérateur Mobile Money valide.');
 
     const config = resolveGeniusPayConfig();
     const { apiKey, apiSecret, webhookSecret } = config;
@@ -116,15 +118,14 @@ export class TicketsService {
       return { id: previous.id, paymentUrl: previous.providerCheckoutUrl, status: previous.status };
     }
 
+    const appOrigin = resolveGeniusPayAppOrigin();
+
     const payment = await this.prisma.payment.create({ data: {
       userId, amountFc, provider: PaymentProvider.GENIUSPAY, status: PaymentStatus.PENDING,
       payerPhone: phone, idempotencyKey,
     } });
-    const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
-    const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || (vercelHost ? `https://${vercelHost}` : 'http://localhost:5173')).replace(/\/$/, '');
-    const returnUrl = `${appUrl}/?wallet_payment=${encodeURIComponent(payment.id)}`;
-    // GeniusPay's recommended auto-routing infers country, currency and provider from the international phone.
-    const body = buildGeniusPayPaymentRequest({ amountFc, phone, returnUrl, paymentId: payment.id, userId });
+    const returnUrl = buildGeniusPayReturnUrl(appOrigin, payment.id);
+    const body = buildGeniusPayPaymentRequest({ amountFc, currency: config.currency, phone, operator, returnUrl, paymentId: payment.id, userId });
 
     try {
       const paymentsUrl = `${config.baseUrl}/payments`;

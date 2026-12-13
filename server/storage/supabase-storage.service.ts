@@ -3,6 +3,13 @@ import { randomUUID } from 'node:crypto';
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+function cleanEnvValue(value: string | undefined) {
+  const trimmed = value?.trim() || '';
+  return ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+}
+
 @Injectable()
 export class SupabaseStorageService {
   private bucketReady?: Promise<void>;
@@ -78,13 +85,19 @@ export class SupabaseStorageService {
   }
 
   private configuration() {
-    const url = process.env.SUPABASE_URL?.replace(/\/$/, '');
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!url || !key) throw new ServiceUnavailableException('Configure SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY côté serveur pour téléverser les photos.');
+    const url = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
+    const key = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+    if (!url || !key) throw new ServiceUnavailableException('Ajoute SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY dans les variables serveur de production pour activer les photos.');
+    try {
+      const parsed = new URL(url);
+      if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname) throw new Error('invalid URL');
+    } catch {
+      throw new ServiceUnavailableException('SUPABASE_URL doit être une URL Supabase valide (par exemple https://<projet>.supabase.co).');
+    }
     return { url, key };
   }
 
   private bucketName() {
-    return process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'event-photos';
+    return cleanEnvValue(process.env.SUPABASE_STORAGE_BUCKET) || 'event-photos';
   }
 }
