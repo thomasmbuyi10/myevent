@@ -1,9 +1,12 @@
-const CACHE_NAME = 'my-event-shell-v2';
-const SHELL = ['/', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'my-event-shell-v3';
+const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)));
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -19,6 +22,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   // Never cache authenticated API responses or payment status.
   if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/version.json' || url.pathname === '/sw.js') return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).then((response) => {
       if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put('/', response.clone()));

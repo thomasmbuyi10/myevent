@@ -10,6 +10,12 @@ import { TicketsService } from './tickets.service.js';
 export class TicketsController {
   constructor(@Inject(TicketsService) private readonly tickets: TicketsService) {}
 
+  @Get('admin/geniuspay-check')
+  @Roles(Role.ADMIN)
+  geniusPayCheck() {
+    return this.tickets.geniusPayCheck();
+  }
+
   @Get('wallet')
   @Roles(Role.USER, Role.ORGANIZER, Role.VENDOR, Role.CONTROLLER, Role.ADMIN)
   wallet(@Req() request: AuthenticatedRequest) {

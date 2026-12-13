@@ -13,6 +13,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
+    "test:geniuspay": "node --import tsx --test scripts/test-geniuspay-config.mjs",
     "db:seed": "tsx prisma/seed.ts",
     "vercel-build": "node scripts/vercel-build.mjs",
     "storage:migrate-event-photos": "node --env-file=.env --import tsx server/storage/migrate-event-photos.ts",

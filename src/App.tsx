@@ -24,6 +24,8 @@ type StandDraft = { name: string; managerEmail: string };
 type StandLink = { id: string; name: string; slug: string; managerEmail: string; publicUrl: string; managerUrl: string; emailSent?: boolean };
 type CommissionRule = { transactionKind: string; rateBps: number; isActive: boolean };
 type CommissionReport = { totalCommissionFc: number; transactionCount: number; byKind: Array<{ transactionKind: string; grossFc: number; commissionFc: number; count: number }>; entries: Array<{ transactionKind: string; grossFc: number; amountFc: number; rateBps: number; createdAt: string }> };
+type GeniusPayCheck = { ready: boolean; endpoint?: string; configuredMode?: string | null; keyMode?: string | null; providerMode?: string | null; merchantActive?: boolean; webhookSecretConfigured?: boolean; httpStatus?: number; providerErrorCode?: string | null; message: string };
+type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
 
 const events: EventItem[] = import.meta.env.DEV ? [
   { id: 'demo-music', title: 'Kinshasa en musique', date: 'Sam. 12 déc. · 18 h', location: 'Grande Halle de la Gombe', price: 5000, category: 'MUSIQUE', color: '#f2644b', art: '♫', attendees: 'La nuit va vibrer', services: [{ id: 'demo-drink', name: 'Boisson', price: 1500 }, { id: 'demo-parking', name: 'Parking', price: 2000 }] },
@@ -142,6 +144,14 @@ function App() {
   const [adminBusyId, setAdminBusyId] = useState('');
   const [commissionRules, setCommissionRules] = useState<CommissionRule[]>([]);
   const [commissionReport, setCommissionReport] = useState<CommissionReport | null>(null);
+  const [geniusPayCheck, setGeniusPayCheck] = useState<GeniusPayCheck | null>(null);
+  const [checkingGeniusPay, setCheckingGeniusPay] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
+  const [updateRegistration, setUpdateRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const reloadAfterUpdate = useRef(false);
 
   useEffect(() => {
     const update = () => setIsOnline(navigator.onLine);
@@ -151,7 +161,69 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const handleInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPromptEvent);
+    };
+    const handleInstalled = () => {
+      setInstallPrompt(null);
+      setInstallHelpOpen(false);
+      flash('myEvent est installé sur ton téléphone.');
+    };
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
+  }, []);
+
+  useEffect(() => {
+    fetch('/version.json', { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() as Promise<{ version?: string }> : Promise.reject())
+      .then(({ version }) => {
+        if (!version) return;
+        setAppVersion(version);
+        const previous = localStorage.getItem('my-event-version');
+        if (previous && previous !== version) setUpdateAvailable(true);
+        else if (!previous) localStorage.setItem('my-event-version', version);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    let active = true;
+    let registration: ServiceWorkerRegistration | null = null;
+    const showWhenInstalled = (worker: ServiceWorker | null) => {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (active && worker.state === 'installed' && navigator.serviceWorker.controller) setUpdateAvailable(true);
+      });
+    };
+    const handleControllerChange = () => {
+      if (reloadAfterUpdate.current) window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+    navigator.serviceWorker.register('/sw.js').then((result) => {
+      registration = result;
+      if (!active) return;
+      setUpdateRegistration(result);
+      if (result.waiting) setUpdateAvailable(true);
+      showWhenInstalled(result.installing);
+      result.addEventListener('updatefound', () => showWhenInstalled(result.installing));
+      void result.update().catch(() => undefined);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      void registration;
+    };
+  }, []);
+
+  useEffect(() => {
     if (role === 'admin' && tab === 'admin-settings' && authToken) void loadCommissionRules();
+    if (role === 'admin' && tab === 'admin-settings' && authToken) void loadGeniusPayCheck();
     if (role === 'admin' && tab === 'admin-income' && authToken) void loadCommissionReport();
   }, [role, tab, authToken]);
 
@@ -326,6 +398,24 @@ function App() {
     }))
     : DEMO_MODE ? eventItems.slice(0, 1) : [], [authToken, eventItems, organizerEvents]);
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 2600); };
+  async function installMyEvent() {
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (isStandalone) { flash('myEvent est déjà installé.'); return; }
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') setInstallPrompt(null);
+      return;
+    }
+    setInstallHelpOpen(true);
+  }
+  function applyAppUpdate() {
+    if (appVersion) localStorage.setItem('my-event-version', appVersion);
+    const waiting = updateRegistration?.waiting;
+    if (!waiting) { window.location.reload(); return; }
+    reloadAfterUpdate.current = true;
+    waiting.postMessage({ type: 'SKIP_WAITING' });
+  }
   const switchRole = (nextRole: Role) => {
     const allowed = Boolean(authToken) && (authRoles.includes(toApiRole(nextRole))
       || (nextRole === 'organizer' && (authRoles.includes('USER') || authRoles.includes('ORGANIZER')))
@@ -545,6 +635,18 @@ function App() {
     } catch (error) {
       flash(error instanceof Error ? error.message : 'Impossible de charger le relevé des commissions.');
     }
+  }
+
+  async function loadGeniusPayCheck() {
+    setCheckingGeniusPay(true);
+    try {
+      const response = await fetch(API_BASE + '/api/admin/geniuspay-check', { headers: { authorization: 'Bearer ' + authToken } });
+      const result = await response.json() as GeniusPayCheck & { message?: string };
+      if (!response.ok) throw new Error(result.message || 'Impossible de vérifier les clés GeniusPay.');
+      setGeniusPayCheck(result);
+    } catch (error) {
+      setGeniusPayCheck({ ready: false, message: error instanceof Error ? error.message : 'Impossible de vérifier GeniusPay.' });
+    } finally { setCheckingGeniusPay(false); }
   }
 
   async function saveCommissionRule(kind: string) {
@@ -864,7 +966,10 @@ function App() {
         <p className="muted">Ce relevé comptabilise les frais dus. Il ne déclenche pas de virement bancaire automatique.</p>
       </>}
       {tab === 'admin-settings' && <>
-        <AdminItem title="GeniusPay" detail="Environnement production configuré · paiement réel à valider." icon={<CreditCard/>}/>
+        <section className="commission-settings geniuspay-settings">
+          <div className="section-title"><div><p className="eyebrow">PAIEMENTS EN DIRECT</p><h2>GeniusPay</h2></div><button className="small-action" disabled={checkingGeniusPay || !authToken} onClick={() => void loadGeniusPayCheck()}>{checkingGeniusPay ? 'Vérification…' : 'Vérifier les clés'}</button></div>
+          {geniusPayCheck ? <div className={`geniuspay-check ${geniusPayCheck.ready ? 'ready' : 'not-ready'}`}><b>{geniusPayCheck.ready ? 'Clés API acceptées' : 'Configuration à corriger'}</b><p>{geniusPayCheck.message}</p><small>Mode déclaré : {geniusPayCheck.configuredMode?.toUpperCase() || 'non défini'}{geniusPayCheck.configuredMode && geniusPayCheck.keyMode && geniusPayCheck.configuredMode !== geniusPayCheck.keyMode ? ' (mode corrigé selon les clés)' : ''} · Mode des clés : {geniusPayCheck.keyMode?.toUpperCase() || 'inconnu'} · Mode du compte : {geniusPayCheck.providerMode?.toUpperCase() || 'non vérifié'} · Secret webhook : {geniusPayCheck.webhookSecretConfigured ? 'présent, à comparer avec GeniusPay' : 'manquant'}{geniusPayCheck.httpStatus ? ` · HTTP ${geniusPayCheck.httpStatus}` : ''}{geniusPayCheck.providerErrorCode ? ` · ${geniusPayCheck.providerErrorCode}` : ''}</small></div> : <div className="admin-empty">Connecte-toi comme administrateur puis lance une vérification en lecture seule. Elle ne crée aucun paiement et ne débite aucun numéro.</div>}
+        </section>
         <section className="commission-settings">
           <div className="section-title"><div><p className="eyebrow">TRANSACTIONS</p><h2>Règles de commission</h2></div><button className="small-action" onClick={() => void loadCommissionRules()}>Actualiser</button></div>
           <p className="muted">Les frais sont réglés à 2,5 % sur chaque type de transaction pris en charge. Sur les ventes, ils sont déduits du versement de l’organisateur ou du gérant. Sur un dépôt ou un remboursement, ils sont déduits du montant crédité. Tu peux ajuster chaque taux ici.</p>
@@ -891,11 +996,14 @@ function App() {
   if (standSlug) return <StandPortal slug={standSlug}/>;
 
   return <div className="app-shell"><header className="topbar"><button className="brand-button" onClick={() => { setSelectedEvent(null); setStep(0); setTab(defaultTab(role)); }}><BrandMark/><span>my<span className="brand-dot">.</span>event</span></button><div className="top-actions">{DEMO_MODE && !apiAvailable && <span className="connection-pill demo-mode">MODE DÉMO</span>}{authToken && <><button className="role-switch" onClick={() => setShowRoles(!showRoles)}>{roleNames[role]} <ChevronDown size={16}/></button>{showRoles && <div className="role-menu">{(Object.keys(roleNames) as Role[]).filter((key) => authRoles.includes(toApiRole(key)) || (key === 'organizer' && (authRoles.includes('USER') || authRoles.includes('ORGANIZER'))) || (key === 'client' && authRoles.includes('USER'))).map((key) => <button key={key} onClick={() => switchRole(key)} className={role === key ? 'active' : ''}>{roleNames[key]}</button>)}</div>}</>}<button className="avatar top-avatar" aria-label={authToken ? 'Se déconnecter' : 'Se connecter'} onClick={() => { if (authToken) { localStorage.removeItem('my-event-token'); setAuthToken(''); setAuthRoles([]); setRole('client'); setTab('events'); flash('Tu es déconnecté.'); } else setLoginOpen(true); }}>{authToken ? '✓' : 'M'}</button></div></header>
+    {updateAvailable && <div className="app-update-banner" role="status"><span>Une mise à jour de myEvent est disponible.</span><button className="small-action" onClick={applyAppUpdate}>Mettre à jour</button></div>}
+    {role === 'client' && tab === 'events' && !selectedEvent && <div className="install-entry"><button type="button" className="button primary full" onClick={() => void installMyEvent()}>Télécharger myEvent</button></div>}
     {!isOnline && <div className="offline-banner" role="status">Hors ligne · les événements et billets enregistrés restent disponibles. Les paiements et validations sont suspendus.</div>}
     {renderContent()}
     <footer className="app-footer">by <strong>ThomasCorp</strong></footer>
     {role !== 'controller' && <nav className={`bottom-nav ${role === 'admin' ? 'admin-nav' : ''}`}>{role === 'admin' ? <div className="nav-hint">Administration</div> : navs[role].map((item) => <button key={item.id} className={tab === item.id || (item.id === 'my-event' && !['sales','wallet'].includes(tab)) || (item.id === 'stand' && ['scan-payment'].includes(tab)) ? 'active' : ''} onClick={() => { setTab(item.id); setSelectedEvent(null); setStep(0); }}><span>{item.icon}</span><small>{item.label}</small></button>)}</nav>}
     {notice && <div className="toast"><Check size={16}/>{notice}</div>}
+    {installHelpOpen && <div className="login-overlay" onClick={() => setInstallHelpOpen(false)}><section className="login-dialog install-help" role="dialog" aria-modal="true" aria-labelledby="install-title" onClick={(event) => event.stopPropagation()}><button className="dialog-close" aria-label="Fermer" onClick={() => setInstallHelpOpen(false)}><X size={19}/></button><div className="login-icon"><BrandMark/></div><p className="eyebrow">MY.EVENT SUR TON TÉLÉPHONE</p><h2 id="install-title">Installer myEvent</h2><p className="muted">{/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'Dans Safari, touche Partager, puis « Sur l’écran d’accueil » et « Ajouter ».' : 'Dans Chrome, ouvre le menu ⋮ puis choisis « Installer l’application » ou « Ajouter à l’écran d’accueil ».'}</p><button className="button primary full" onClick={() => setInstallHelpOpen(false)}>Compris</button></section></div>}
     {loginOpen && <div className="login-overlay"><section className="login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title">{loginStage !== 'password' && <button className="dialog-close" aria-label="Fermer la connexion" title="Revenir à l’écran principal" onClick={() => { setLoginOpen(false); setLoginMessage(''); }}><X size={19}/></button>}<div className="login-icon"><BrandMark/></div><p className="eyebrow">COMPTE MY.EVENT</p><h2 id="login-title">{loginStage === 'password' ? 'Choisis ton mot de passe' : loginStage === 'code' ? 'Vérifier ton e-mail' : loginMode === 'register' ? 'Créer un compte' : loginMode === 'password' ? 'Se connecter' : 'Recevoir un code'}</h2><p className="muted">{loginStage === 'password' ? 'Ton adresse est vérifiée. Définis maintenant ton mot de passe de connexion.' : loginStage === 'code' ? `Code envoyé à ${loginEmail}` : loginMode === 'register' ? 'Commence par ton nom et ton e-mail. Après vérification, tu choisiras ton mot de passe de connexion.' : loginMode === 'password' ? 'Connecte-toi avec l’adresse e-mail et le mot de passe de ton compte.' : 'Nous t’enverrons un code à 6 chiffres pour vérifier ton adresse e-mail.'}</p>{loginStage === 'form' ? <><div className="login-modes"><button type="button" className={loginMode === 'register' ? 'active' : ''} onClick={() => { setLoginMode('register'); setLoginMessage(''); }}>Créer un compte</button><button type="button" className={loginMode === 'password' ? 'active' : ''} onClick={() => { setLoginMode('password'); setLoginMessage(''); }}>Connexion</button></div>{loginMode === 'password' ? <form onSubmit={loginWithPassword}><label className="field-label">Adresse e-mail<input autoFocus type="email" inputMode="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="toi@exemple.com" required/></label><label className="field-label">Mot de passe<input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Ton mot de passe" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Connexion…' : 'Se connecter'}</button><button className="text-button full" type="button" onClick={() => { setLoginMode('code'); setLoginMessage(''); }}>Recevoir un code par e-mail</button></form> : <form onSubmit={requestLoginCode}>{loginMode === 'register' && <label className="field-label">Nom affiché<input autoFocus autoComplete="name" maxLength={80} value={loginName} onChange={(event) => setLoginName(event.target.value)} placeholder="Ton nom" required/></label>}<label className="field-label">Adresse e-mail<input autoFocus={loginMode !== 'register'} type="email" inputMode="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="toi@exemple.com" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Envoi…' : loginMode === 'register' ? 'Vérifier mon adresse e-mail' : 'Recevoir un code par e-mail'}</button></form>}</> : loginStage === 'code' ? <form onSubmit={verifyLoginCode}><label className="field-label">Code à 6 chiffres<input autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={loginCode} onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, '').slice(0,6))} placeholder="000000" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Vérification…' : loginMode === 'register' ? 'Vérifier mon adresse' : 'Vérifier et me connecter'}</button><button className="text-button full" type="button" onClick={() => { setLoginStage('form'); setLoginCode(''); setLoginMessage(''); }}>Changer les informations</button></form> : <form onSubmit={saveLoginPassword}><label className="field-label">Mot de passe de connexion<input autoFocus type="password" autoComplete="new-password" minLength={8} maxLength={128} value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="8 caractères minimum" required/></label><label className="field-label">Confirmer le mot de passe<input type="password" autoComplete="new-password" minLength={8} maxLength={128} value={loginPasswordConfirm} onChange={(event) => setLoginPasswordConfirm(event.target.value)} placeholder="Répète ton mot de passe" required/></label><button className="button primary full" disabled={loginBusy}>{loginBusy ? 'Enregistrement…' : 'Créer mon compte'}</button></form>}{loginMessage && <div className="login-message">{loginMessage}</div>}</section></div>}
     <button className="help-button" onClick={() => flash('Besoin d’aide ? Bientôt disponible.') } aria-label="Aide"><CircleHelp size={19}/></button>
     {showMenu && <button className="modal-scrim" onClick={() => setShowMenu(false)} aria-label="Fermer le menu"/>}

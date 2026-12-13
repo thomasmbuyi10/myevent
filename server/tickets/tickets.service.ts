@@ -3,10 +3,79 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketCategory, TicketStatus, TransactionKind, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateCommission, creditWallet, recordCommission } from '../commerce/commission.js';
+import { normalizeGeniusPayMode, resolveGeniusPayConfig } from './geniuspay.config.js';
+
+type GeniusPayResponse = {
+  success?: boolean;
+  message?: string;
+  error?: { code?: string; message?: string };
+  data?: {
+    reference?: string;
+    checkout_url?: string;
+    payment_url?: string;
+    environment?: string;
+    status?: string;
+  };
+};
 
 @Injectable()
 export class TicketsService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+
+  async geniusPayCheck() {
+    const config = resolveGeniusPayConfig();
+    if (!config.hasCredentials) {
+      return {
+        ready: false,
+        configuredMode: config.configuredMode || null,
+        keyMode: config.credentialMode,
+        message: 'Ajoute les deux clés API et le secret webhook GeniusPay dans les variables serveur de production.',
+      };
+    }
+
+    try {
+      // Read-only account check: it validates the key pair and merchant mode without creating a payment.
+      const response = await fetch(`${config.baseUrl}/account`, {
+        headers: { 'X-API-Key': config.apiKey, 'X-API-Secret': config.apiSecret, accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const payload = await this.readGeniusPayResponse(response);
+      const providerMode = normalizeGeniusPayMode(payload.data?.environment);
+      const merchantActive = payload.data?.status?.toLowerCase() === 'active';
+      const providerErrorCode = payload.error?.code || null;
+      const modeMatches = !providerMode || providerMode === config.mode;
+      const ready = response.ok && payload.success === true && modeMatches && (!payload.data?.status || merchantActive);
+      let message = 'Clés vérifiées par GeniusPay; aucun débit de test effectué.';
+      if (providerErrorCode === 'INVALID_API_KEY' || response.status === 401) message = 'GeniusPay refuse cette paire de clés. Vérifie que les deux clés viennent du même compte marchand et sont toutes deux LIVE.';
+      else if (providerErrorCode === 'MERCHANT_INACTIVE' || response.status === 403) message = 'Le compte marchand GeniusPay est inactif; active-le dans le tableau de bord GeniusPay.';
+      else if (!response.ok || payload.success !== true) message = this.geniusPayFailureMessage(response.status, payload);
+      else if (!modeMatches) message = `Le compte GeniusPay répond en mode ${providerMode}; les clés configurées visent le mode ${config.mode}.`;
+      else if (payload.data?.status && !merchantActive) message = 'Le compte marchand GeniusPay n’est pas actif.';
+      return {
+        ready,
+        endpoint: config.baseUrl,
+        configuredMode: config.configuredMode || null,
+        keyMode: config.credentialMode,
+        providerMode,
+        merchantActive,
+        webhookSecretConfigured: Boolean(config.webhookSecret),
+        httpStatus: response.status,
+        providerErrorCode,
+        message,
+      };
+    } catch (error) {
+      return {
+        ready: false,
+        endpoint: config.baseUrl,
+        configuredMode: config.configuredMode || null,
+        keyMode: config.credentialMode,
+        webhookSecretConfigured: Boolean(config.webhookSecret),
+        message: error instanceof Error && error.name === 'TimeoutError'
+          ? 'Le contrôle GeniusPay a expiré. Vérifie que le service est accessible.'
+          : 'Impossible de joindre l’API GeniusPay depuis le serveur de production.',
+      };
+    }
+  }
 
   async createDeposit(userId: string, amountFc: number, inputPhone: string, operator: string, idempotencyKey: string) {
     if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un dépôt entre 1 000 et 1 000 000 FC.');
@@ -15,16 +84,8 @@ export class TicketsService {
     const allowedOperators = ['auto', 'ORANGE_COD', 'AIRTEL_COD', 'VODACOM_MPESA_COD'];
     if (!allowedOperators.includes(operator)) throw new BadRequestException('Choisis un opérateur Mobile Money valide.');
 
-    const apiKey = process.env.GENIUSPAY_API_KEY;
-    const apiSecret = process.env.GENIUSPAY_API_SECRET;
-    const webhookSecret = process.env.GENIUSPAY_WEBHOOK_SECRET;
-    const environment = (process.env.GENIUSPAY_ENVIRONMENT || 'sandbox').toLowerCase();
-    const expectedKeyPrefix = environment === 'production' || environment === 'live' ? 'live' : 'sandbox';
-    if (!['sandbox', 'production', 'live'].includes(environment)
-      || (apiKey && !apiKey.startsWith(`pk_${expectedKeyPrefix}_`))
-      || (apiSecret && !apiSecret.startsWith(`sk_${expectedKeyPrefix}_`))) {
-      throw new ServiceUnavailableException('Les clés GeniusPay ne correspondent pas à l’environnement configuré.');
-    }
+    const config = resolveGeniusPayConfig();
+    const { apiKey, apiSecret, webhookSecret } = config;
     if (!apiKey || !apiSecret || !webhookSecret) throw new ServiceUnavailableException('Les dépôts GeniusPay ne sont pas encore configurés.');
 
     const previous = await this.prisma.payment.findUnique({ where: { idempotencyKey } });
@@ -43,7 +104,7 @@ export class TicketsService {
     const returnUrl = `${appUrl}/?deposit_payment=${encodeURIComponent(payment.id)}`;
     const body: Record<string, unknown> = {
       amount: amountFc,
-      currency: process.env.GENIUSPAY_CURRENCY || 'CDF',
+      currency: config.currency,
       description: `Dépôt my.event · ${amountFc} FC`,
       customer: { phone, country: 'CD' },
       success_url: returnUrl,
@@ -56,23 +117,25 @@ export class TicketsService {
     }
 
     try {
-      const configuredApiUrl = process.env.GENIUSPAY_BASE_URL || process.env.GENIUSPAY_API_URL || 'https://geniuspay.ci/api/v1/merchant';
-      const apiUrl = configuredApiUrl.replace(/\/+$/, '');
-      const paymentsUrl = apiUrl.endsWith('/payments') ? apiUrl : `${apiUrl}/payments`;
+      const paymentsUrl = `${config.baseUrl}/payments`;
       const response = await fetch(paymentsUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'X-API-Key': apiKey, 'X-API-Secret': apiSecret },
+        headers: { 'content-type': 'application/json', accept: 'application/json', 'X-API-Key': apiKey, 'X-API-Secret': apiSecret },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(15_000),
       });
-      const result = await response.json() as { success?: boolean; message?: string; data?: { reference?: string; checkout_url?: string; payment_url?: string } };
+      const result = await this.readGeniusPayResponse(response);
       const paymentUrl = result.data?.checkout_url || result.data?.payment_url;
-      if (!response.ok || !result.success || !paymentUrl || !result.data?.reference) throw new Error('GeniusPay n’a pas accepté la demande.');
+      if (!response.ok || !result.success || !paymentUrl || !result.data?.reference) {
+        throw new ServiceUnavailableException(this.geniusPayFailureMessage(response.status, result));
+      }
       await this.prisma.payment.update({ where: { id: payment.id }, data: { providerReference: result.data.reference, providerCheckoutUrl: paymentUrl } });
       return { id: payment.id, paymentUrl, status: PaymentStatus.PENDING };
-    } catch {
+    } catch (error) {
       await this.prisma.payment.update({ where: { id: payment.id }, data: { status: PaymentStatus.FAILED } });
-      throw new ServiceUnavailableException('Impossible de démarrer le dépôt GeniusPay. Réessaie plus tard.');
+      if (error instanceof ServiceUnavailableException) throw error;
+      if (error instanceof Error && error.name === 'TimeoutError') throw new ServiceUnavailableException('GeniusPay ne répond pas actuellement. Réessaie plus tard.');
+      throw new ServiceUnavailableException('Impossible de joindre l’API GeniusPay. Vérifie son état dans Administration → GeniusPay.');
     }
   }
 
@@ -86,7 +149,8 @@ export class TicketsService {
   }
 
   async handleGeniusPayWebhook(rawBody: Buffer | undefined, signature: string, timestamp: string, webhookEnvironmentHeader = '', webhookEventHeader = '') {
-    const secret = process.env.GENIUSPAY_WEBHOOK_SECRET;
+    const config = resolveGeniusPayConfig();
+    const secret = config.webhookSecret;
     if (!secret || !rawBody || !signature || !timestamp) throw new UnauthorizedException('Webhook GeniusPay invalide.');
     const timestampSeconds = Number(timestamp);
     if (!Number.isInteger(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > 300) throw new UnauthorizedException('Webhook GeniusPay expiré.');
@@ -102,9 +166,9 @@ export class TicketsService {
     if (!eventName) throw new BadRequestException('Événement GeniusPay manquant.');
     const reference = event.data?.reference;
     const paymentId = typeof event.data?.metadata?.payment_id === 'string' ? event.data.metadata.payment_id : '';
-    const configuredEnvironment = (process.env.GENIUSPAY_ENVIRONMENT || 'sandbox').toLowerCase();
+    const configuredEnvironment = config.mode;
     const webhookEnvironment = (event.environment || webhookEnvironmentHeader).toLowerCase();
-    const expectedWebhookEnvironment = configuredEnvironment === 'production' ? 'live' : configuredEnvironment;
+    const expectedWebhookEnvironment = configuredEnvironment;
     if (!webhookEnvironment || webhookEnvironment !== expectedWebhookEnvironment) throw new UnauthorizedException('GeniusPay webhook environment mismatch.');
     if (eventName === 'webhook.test') return { received: true, test: true };
     if (!reference || !paymentId) throw new BadRequestException('Référence GeniusPay manquante.');
@@ -113,7 +177,7 @@ export class TicketsService {
     if (!payment || payment.provider !== PaymentProvider.GENIUSPAY || payment.providerReference !== reference) throw new NotFoundException('Dépôt GeniusPay introuvable.');
     const webhookAmount = Number(event.data?.amount);
     const webhookCurrency = event.data?.currency;
-    const requestedCurrency = process.env.GENIUSPAY_CURRENCY || 'CDF';
+    const requestedCurrency = config.currency;
     const convertedCdfAmount = requestedCurrency === 'CDF' && webhookCurrency === 'XOF';
     const validWebhookCurrency = webhookCurrency === requestedCurrency || convertedCdfAmount;
     const metadataAmount = Number(event.data?.metadata?.amount_fc);
@@ -145,6 +209,41 @@ export class TicketsService {
       await recordCommission(tx, payment.id, TransactionKind.TOP_UP, payment.amountFc, commission.rateBps, commission.amountFc);
     }, { isolationLevel: 'Serializable' });
     return { received: true };
+  }
+
+  private async readGeniusPayResponse(response: Response): Promise<GeniusPayResponse> {
+    const text = await response.text();
+    try {
+      return JSON.parse(text) as GeniusPayResponse;
+    } catch {
+      const contentType = response.headers.get('content-type') || '';
+      return {
+        success: false,
+        message: contentType.includes('text/html')
+          ? 'GeniusPay a renvoyé une page web au lieu de sa réponse JSON. Vérifie l’adresse API.'
+          : 'GeniusPay a renvoyé une réponse illisible.',
+      };
+    }
+  }
+
+  private geniusPayFailureMessage(status: number, payload: GeniusPayResponse) {
+    const code = payload.error?.code;
+    if (code === 'INVALID_API_KEY' || status === 401) {
+      return 'GeniusPay refuse la clé publique ou secrète. Vérifie que les deux clés sont LIVE et proviennent du même compte marchand.';
+    }
+    if (code === 'MERCHANT_INACTIVE' || status === 403) {
+      return 'Le compte marchand GeniusPay est inactif. Active-le dans le tableau de bord GeniusPay.';
+    }
+    if (code === 'COUNTRY_NOT_SUPPORTED') return 'GeniusPay ne prend pas en charge le pays ou l’opérateur choisi.';
+    if (code === 'VALIDATION_ERROR') return `GeniusPay refuse les données du dépôt${payload.error?.message ? ` : ${this.safeProviderMessage(payload.error.message)}` : '.'}`;
+    const providerMessage = payload.error?.message || payload.message;
+    if (providerMessage) return `GeniusPay (${status}) : ${this.safeProviderMessage(providerMessage)}`;
+    return `GeniusPay a refusé la demande (HTTP ${status}). Vérifie les clés, le compte marchand et la devise.`;
+  }
+
+  private safeProviderMessage(value: string) {
+    const sanitized = value.replace(/<[^>]*>/g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    return sanitized.slice(0, 220) || 'erreur du fournisseur';
   }
 
   private normalizeDepositPhone(input: string) {
