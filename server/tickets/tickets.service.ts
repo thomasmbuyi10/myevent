@@ -100,20 +100,20 @@ export class TicketsService {
   }
 
   async createDeposit(userId: string, amountFc: number, inputPhone: string, operator: string, idempotencyKey: string) {
-    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un dépôt entre 1 000 et 1 000 000 FC.');
-    if (!/^[\w-]{8,100}$/.test(idempotencyKey)) throw new BadRequestException('La demande de dépôt est invalide.');
+    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) throw new BadRequestException('Choisis un paiement entre 1 000 et 1 000 000 FC.');
+    if (!/^[\w-]{8,100}$/.test(idempotencyKey)) throw new BadRequestException('La demande de paiement est invalide.');
     const phone = this.normalizeDepositPhone(inputPhone);
     const allowedOperators = ['auto', 'ORANGE_COD', 'AIRTEL_COD', 'VODACOM_MPESA_COD'];
     if (!allowedOperators.includes(operator)) throw new BadRequestException('Choisis un opérateur Mobile Money valide.');
 
     const config = resolveGeniusPayConfig();
     const { apiKey, apiSecret, webhookSecret } = config;
-    if (!apiKey || !apiSecret || !webhookSecret) throw new ServiceUnavailableException('Les dépôts GeniusPay ne sont pas encore configurés.');
+    if (!apiKey || !apiSecret || !webhookSecret) throw new ServiceUnavailableException('Les paiements GeniusPay ne sont pas encore configurés.');
 
     const previous = await this.prisma.payment.findUnique({ where: { idempotencyKey } });
     if (previous) {
-      if (previous.userId !== userId || previous.provider !== PaymentProvider.GENIUSPAY) throw new ConflictException('Cette demande de dépôt a déjà été utilisée.');
-      if (!previous.providerCheckoutUrl) throw new ConflictException('Ce dépôt est déjà en cours ou a échoué. Réessaie avec une nouvelle demande.');
+      if (previous.userId !== userId || previous.provider !== PaymentProvider.GENIUSPAY) throw new ConflictException('Cette demande de paiement a déjà été utilisée.');
+      if (!previous.providerCheckoutUrl) throw new ConflictException('Ce paiement est déjà en cours ou a échoué. Réessaie avec une nouvelle demande.');
       return { id: previous.id, paymentUrl: previous.providerCheckoutUrl, status: previous.status };
     }
 
@@ -123,12 +123,12 @@ export class TicketsService {
     } });
     const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
     const appUrl = (process.env.APP_URL || process.env.WEB_ORIGIN?.split(',')[0] || (vercelHost ? `https://${vercelHost}` : 'http://localhost:5173')).replace(/\/$/, '');
-    const returnUrl = `${appUrl}/?deposit_payment=${encodeURIComponent(payment.id)}`;
+    const returnUrl = `${appUrl}/?wallet_payment=${encodeURIComponent(payment.id)}`;
     const body: Record<string, unknown> = {
       amount: amountFc,
       currency: config.currency,
       payment_method: 'pawapay',
-      description: `Dépôt my.event · ${amountFc} FC`,
+      description: `Paiement my.event · ${amountFc} FC`,
       customer: { phone, country: 'CD' },
       success_url: returnUrl,
       error_url: returnUrl,
@@ -164,7 +164,7 @@ export class TicketsService {
       where: { id: paymentId, userId, provider: PaymentProvider.GENIUSPAY },
       select: { id: true, amountFc: true, status: true, createdAt: true },
     });
-    if (!payment) throw new NotFoundException('Dépôt introuvable.');
+    if (!payment) throw new NotFoundException('Paiement introuvable.');
     return payment;
   }
 
@@ -194,7 +194,7 @@ export class TicketsService {
     if (!reference || !paymentId) throw new BadRequestException('Référence GeniusPay manquante.');
 
     const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
-    if (!payment || payment.provider !== PaymentProvider.GENIUSPAY || payment.providerReference !== reference) throw new NotFoundException('Dépôt GeniusPay introuvable.');
+    if (!payment || payment.provider !== PaymentProvider.GENIUSPAY || payment.providerReference !== reference) throw new NotFoundException('Paiement GeniusPay introuvable.');
     const webhookAmount = Number(event.data?.amount);
     const webhookCurrency = event.data?.currency;
     const requestedCurrency = config.currency;
@@ -205,7 +205,7 @@ export class TicketsService {
       ? metadataAmount !== payment.amountFc || !Number.isFinite(webhookAmount) || webhookAmount <= 0
       : webhookAmount !== payment.amountFc;
     if (!validWebhookCurrency || amountMismatch) {
-      throw new BadRequestException('Le montant ou la devise du dépôt ne correspond pas.');
+      throw new BadRequestException('Le montant ou la devise du paiement ne correspond pas.');
     }
 
     if (eventName !== 'payment.success' || event.data?.status !== 'completed') {
@@ -222,10 +222,10 @@ export class TicketsService {
       if (!confirmed.count) return;
       const commission = await calculateCommission(tx, TransactionKind.TOP_UP, payment.amountFc);
       const creditedFc = payment.amountFc - commission.amountFc;
-      if (creditedFc <= 0) throw new BadRequestException('La commission configurée dépasse ce dépôt.');
+      if (creditedFc <= 0) throw new BadRequestException('Les frais configurés dépassent le montant du paiement.');
       const wallet = await tx.wallet.update({ where: { userId: payment.userId }, data: { balance: { increment: creditedFc } }, select: { id: true } });
-      const transaction = await tx.transaction.create({ data: { userId: payment.userId, paymentId: payment.id, kind: TransactionKind.TOP_UP, amountFc: creditedFc, status: TransactionStatus.CONFIRMED, summary: 'Dépôt Mobile Money confirmé · GeniusPay' } });
-      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: creditedFc, kind: TransactionKind.TOP_UP, note: `Dépôt Mobile Money · ${payment.payerPhone || 'GeniusPay'}` } });
+      const transaction = await tx.transaction.create({ data: { userId: payment.userId, paymentId: payment.id, kind: TransactionKind.TOP_UP, amountFc: creditedFc, status: TransactionStatus.CONFIRMED, summary: 'Paiement Mobile Money confirmé · GeniusPay' } });
+      await tx.ledgerEntry.create({ data: { walletId: wallet.id, transactionId: transaction.id, amountFc: creditedFc, kind: TransactionKind.TOP_UP, note: `Paiement Mobile Money · ${payment.payerPhone || 'GeniusPay'}` } });
       await recordCommission(tx, payment.id, TransactionKind.TOP_UP, payment.amountFc, commission.rateBps, commission.amountFc);
     }, { isolationLevel: 'Serializable' });
     return { received: true };
@@ -260,7 +260,7 @@ export class TicketsService {
         .flatMap(([field, messages]) => (Array.isArray(messages) ? messages : [messages]).map((message) => `${field}: ${message}`))
         .join('; ');
       const details = payload.error?.message || fieldErrors;
-      return `GeniusPay refuse les données du dépôt${details ? ` : ${this.safeProviderMessage(details)}` : ' (HTTP 422). Vérifie le montant, la devise, le numéro et l’opérateur.'}`;
+      return `GeniusPay refuse les données du paiement${details ? ` : ${this.safeProviderMessage(details)}` : ' (HTTP 422). Vérifie le montant, la devise, le numéro et l’opérateur.'}`;
     }
     const providerMessage = payload.error?.message || payload.message;
     if (providerMessage) return `GeniusPay (${status}) : ${this.safeProviderMessage(providerMessage)}`;

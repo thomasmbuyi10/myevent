@@ -317,7 +317,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const paymentId = new URLSearchParams(window.location.search).get('deposit_payment');
+    const searchParams = new URLSearchParams(window.location.search);
+    const paymentId = searchParams.get('wallet_payment') || searchParams.get('deposit_payment');
     if (!paymentId || !authToken) return;
     let attempts = 0;
     let timer = 0;
@@ -325,24 +326,24 @@ function App() {
     const checkDeposit = async () => {
       try {
         const response = await fetch(`${API_BASE}/api/wallet/deposits/${encodeURIComponent(paymentId)}`, { headers: { authorization: `Bearer ${authToken}` } });
-        if (!response.ok) throw new Error('Impossible de vérifier le dépôt.');
+        if (!response.ok) throw new Error('Impossible de vérifier le paiement.');
         const result = await response.json() as { status: string };
         if (result.status === 'CONFIRMED') {
           const walletResponse = await fetch(`${API_BASE}/api/wallet`, { headers: { authorization: `Bearer ${authToken}` } });
           if (walletResponse.ok) { const wallet = await walletResponse.json() as { balance: number; entries: WalletEntry[] }; setBalance(wallet.balance); setWalletEntries(wallet.entries); }
-          flash('Dépôt confirmé : ton portefeuille a été crédité.');
+          flash('Paiement confirmé : tes E-Bucks ont été crédités.');
           window.history.replaceState({}, '', window.location.pathname);
           return;
         }
         if (result.status === 'FAILED' || result.status === 'CANCELLED') {
-          flash('Le dépôt n’a pas été confirmé. Tu peux réessayer.');
+          flash('Le paiement n’a pas été confirmé. Tu peux réessayer.');
           window.history.replaceState({}, '', window.location.pathname);
           return;
         }
         attempts += 1;
         if (attempts < 12 && !cancelled) timer = window.setTimeout(() => void checkDeposit(), 2500);
         else flash('Le paiement est encore en attente de confirmation. Consulte ton portefeuille dans un instant.');
-      } catch { flash('Le statut du dépôt est indisponible pour le moment.'); }
+      } catch { flash('Le statut du paiement est indisponible pour le moment.'); }
     };
     void checkDeposit();
     return () => { cancelled = true; window.clearTimeout(timer); };
@@ -797,9 +798,9 @@ function App() {
 
   async function startDeposit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour faire un dépôt.'); return; }
+    if (!authToken) { setLoginOpen(true); setLoginMessage('Connecte-toi pour effectuer le paiement.'); return; }
     const amountFc = Number(depositAmount);
-    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) { flash('Choisis un dépôt entre 1 000 et 1 000 000 FC.'); return; }
+    if (!Number.isInteger(amountFc) || amountFc < 1000 || amountFc > 1_000_000) { flash('Choisis un montant de paiement entre 1 000 et 1 000 000 FC.'); return; }
     setCommerceBusy('deposit');
     try {
       if (!navigator.onLine) throw new Error('Connecte-toi à Internet pour ouvrir le paiement sécurisé GeniusPay.');
@@ -809,11 +810,11 @@ function App() {
         body: JSON.stringify({ amountFc, phone: depositPhone, operator: depositOperator, idempotencyKey: window.crypto.randomUUID() }),
       });
       const result = await response.json() as { paymentUrl?: string; message?: string };
-      if (!response.ok || !result.paymentUrl) throw new Error(result.message || 'Le dépôt n’a pas pu être démarré.');
+      if (!response.ok || !result.paymentUrl) throw new Error(result.message || 'Le paiement n’a pas pu être démarré.');
       if (new URL(result.paymentUrl, API_BASE).protocol !== 'https:' && new URL(result.paymentUrl, API_BASE).origin !== new URL(API_BASE).origin) throw new Error('Adresse de paiement GeniusPay invalide.');
       window.location.assign(result.paymentUrl);
     } catch (error) {
-      flash(error instanceof Error ? error.message : 'Le service de dépôt ne répond pas.');
+      flash(error instanceof Error ? error.message : 'Le service de paiement ne répond pas.');
     } finally { setCommerceBusy(''); }
   }
 
@@ -936,7 +937,7 @@ function App() {
     if (step === 2 && ticket) return <main className="main narrow"><div className="success-mark"><Check size={26}/></div><p className="eyebrow centered">C’EST FAIT !</p><h1 className="centered">Ton billet est prêt</h1><p className="centered muted">Garde ce QR pour entrer à l’événement.</p><TicketCard ticket={ticket} event={eventItems.find((item) => item.id === ticket.eventId)} onBack={() => { setSelectedEvent(null); setStep(0); setTab('tickets'); }}/></main>;
     if (tab === 'tickets') return <main className="main"><PageHeading eyebrow="TON ESPACE" title="Mes billets" description="Tes billets sont gardés ici, même sans Internet."/>{tickets.length ? <div className="tickets-list">{tickets.map((item) => <TicketCard key={item.id} ticket={item} event={eventItems.find((event) => event.id === item.eventId)} onRefund={!item.used ? () => void refundTicket(item) : undefined}/>)}</div> : <EmptyState icon={<Ticket/>} title="Pas encore de billet" text="Choisis un événement et ton billet apparaîtra ici." action="Voir les événements" onClick={() => setTab('events')}/>}</main>;
     if (tab === 'invitations') return <main className="main"><PageHeading eyebrow="TON ESPACE" title="Invitations" description="Entre un code reçu pour obtenir ton billet offert."/><div className="purchase-box"><label className="field-label">Code d’invitation<input value={invitationCode} onChange={(event) => setInvitationCode(event.target.value)} placeholder="Colle le code ici" autoComplete="off"/></label><button className="button primary full" disabled={commerceBusy === 'invitation'} onClick={() => void claimInvitation()}>{commerceBusy === 'invitation' ? 'Vérification…' : 'Utiliser le code'}</button></div>{invitations.length ? invitations.map((invite) => <div className="list-card" key={invite.id}><div className="transaction-icon"><Ticket size={18}/></div><div className="transaction-copy"><b>{invite.event.name}</b><small>{new Date(invite.event.startsAt).toLocaleString('fr-CD')} · {invite.ticket ? 'Billet obtenu' : 'Invitation disponible'}</small></div>{invite.ticket ? <span className="status-pill">Prêt</span> : <button className="small-action" disabled={commerceBusy === 'invitation'} onClick={() => void claimInvitation(invite.id)}>Accepter</button>}</div>) : <div className="admin-empty">Aucune invitation associée à ton compte. Tu peux saisir un code ci-dessus.</div>}</main>;
-    if (tab === 'wallet') return <main className="main"><PageHeading eyebrow="TON ARGENT" title="Mon argent" description="Ton solde, simplement."/><div className="wallet-card"><div className="wallet-label"><Wallet size={18}/> MON SOLDE</div><div className="wallet-value">{money(balance)} <span>E‑Bucks</span></div><p>1 E‑Buck = 1 FC</p>{DEMO_MODE && <div className="wallet-actions"><button className="button light" disabled={commerceBusy === 'topup' || !apiAvailable} onClick={() => void topUpDemoWallet()}>{commerceBusy === 'topup' ? 'Recharge…' : apiAvailable ? 'Ajouter E-Bucks démo' : 'Recharge démo'}</button></div>}{DEMO_MODE && apiAvailable && <p className="demo-callout"><CircleHelp size={17}/> Recharge locale de démonstration, aucun transfert Mobile Money réel.</p>}</div><form className="purchase-box deposit-box" onSubmit={(event) => void startDeposit(event)}><h2>Faire un dépôt</h2><p>Choisis le montant, l’opérateur et le numéro Mobile Money à débiter.</p><label className="field-label">Montant en FC<input type="number" min="1000" max="1000000" step="500" value={depositAmount} onChange={(event) => setDepositAmount(event.target.value)} required/></label><label className="field-label">Opérateur<select value={depositOperator} onChange={(event) => setDepositOperator(event.target.value)}><option value="auto">Détection automatique par numéro</option><option value="ORANGE_COD">Orange Money</option><option value="AIRTEL_COD">Airtel Money</option><option value="VODACOM_MPESA_COD">M-Pesa</option></select></label><label className="field-label">Numéro Mobile Money<input type="tel" inputMode="tel" autoComplete="tel" value={depositPhone} onChange={(event) => setDepositPhone(event.target.value)} placeholder="+243 812 345 678" required/></label><button className="button primary full" disabled={commerceBusy === 'deposit'}>{commerceBusy === 'deposit' ? 'Préparation du paiement…' : 'Payer'}</button><div className="demo-callout"><CircleHelp size={17}/> Après confirmation GeniusPay, la commission active est déduite du montant crédité.</div></form><div className="section-title"><h2>Dernières opérations</h2></div>{walletEntries.length ? walletEntries.slice(0,10).map((entry,index) => <div className="list-card" key={`${entry.createdAt}-${index}`}><div className="transaction-icon"><Wallet size={18}/></div><div className="transaction-copy"><b>{entry.note || 'Opération E-Bucks'}</b><small>{new Date(entry.createdAt).toLocaleString('fr-CD')}</small></div><strong className={entry.amountFc >= 0 ? 'amount-plus' : 'amount-minus'}>{entry.amountFc >= 0 ? '+' : '−'} {money(Math.abs(entry.amountFc))} FC</strong></div>) : <div className="admin-empty">Aucune opération pour le moment.</div>}</main>;
+    if (tab === 'wallet') return <main className="main"><PageHeading eyebrow="TON ARGENT" title="Mon argent" description="Ton solde, simplement."/><div className="wallet-card"><div className="wallet-label"><Wallet size={18}/> MON SOLDE</div><div className="wallet-value">{money(balance)} <span>E‑Bucks</span></div><p>1 E‑Buck = 1 FC</p>{DEMO_MODE && <div className="wallet-actions"><button className="button light" disabled={commerceBusy === 'topup' || !apiAvailable} onClick={() => void topUpDemoWallet()}>{commerceBusy === 'topup' ? 'Recharge…' : apiAvailable ? 'Ajouter E-Bucks démo' : 'Recharge démo'}</button></div>}{DEMO_MODE && apiAvailable && <p className="demo-callout"><CircleHelp size={17}/> Recharge locale de démonstration, aucun transfert Mobile Money réel.</p>}</div><form className="purchase-box deposit-box" onSubmit={(event) => void startDeposit(event)}><h2>Payer par Mobile Money</h2><p>Tu paies en francs congolais. Après confirmation, les E-Bucks nets sont ajoutés à ton solde.</p><label className="field-label">Montant du paiement en FC<input type="number" min="1000" max="1000000" step="500" value={depositAmount} onChange={(event) => setDepositAmount(event.target.value)} required/></label><label className="field-label">Opérateur<select value={depositOperator} onChange={(event) => setDepositOperator(event.target.value)}><option value="auto">Détection automatique par numéro</option><option value="ORANGE_COD">Orange Money</option><option value="AIRTEL_COD">Airtel Money</option><option value="VODACOM_MPESA_COD">M-Pesa</option></select></label><label className="field-label">Numéro Mobile Money<input type="tel" inputMode="tel" autoComplete="tel" value={depositPhone} onChange={(event) => setDepositPhone(event.target.value)} placeholder="+243 812 345 678" required/></label><button className="button primary full" disabled={commerceBusy === 'deposit'}>{commerceBusy === 'deposit' ? 'Préparation du paiement…' : 'Payer'}</button><div className="demo-callout"><CircleHelp size={17}/> Après confirmation GeniusPay, les frais actifs sont déduits avant le crédit net en E-Bucks.</div></form><div className="section-title"><h2>Dernières opérations</h2></div>{walletEntries.length ? walletEntries.slice(0,10).map((entry,index) => <div className="list-card" key={`${entry.createdAt}-${index}`}><div className="transaction-icon"><Wallet size={18}/></div><div className="transaction-copy"><b>{entry.note || 'Opération E-Bucks'}</b><small>{new Date(entry.createdAt).toLocaleString('fr-CD')}</small></div><strong className={entry.amountFc >= 0 ? 'amount-plus' : 'amount-minus'}>{entry.amountFc >= 0 ? '+' : '−'} {money(Math.abs(entry.amountFc))} FC</strong></div>) : <div className="admin-empty">Aucune opération pour le moment.</div>}</main>;
     return <main className="main"><div className="welcome-row"><div><p className="eyebrow">KINSHASA, RDC</p><h1>Qu’est-ce qu’on<br/>fait aujourd’hui ?</h1></div><span className="avatar">M</span></div><div className="search-strip"><span className="search-dot"/> <span>Des bons moments, près de toi</span></div><div className="section-title"><div><p className="eyebrow">À NE PAS MANQUER</p><h2>Événements</h2></div><button className="icon-button" aria-label="Tous les événements"><ArrowRight size={19}/></button></div>{eventItems.length ? <div className="event-grid">{eventItems.map((event) => <EventCard key={event.id} event={event} onClick={() => { setSelectedEvent(event); setTicketType(event.ticketTypes?.[0]?.name || 'Standard'); setStep(0); }}/>)}</div> : <EmptyState icon={<CalendarDays/>} title="Pas encore d’événement" text="Reviens bientôt pour découvrir les prochains événements." action="Actualiser" onClick={() => window.location.reload()}/>}<div className="small-note"><ShieldCheck size={16}/> Billets sécurisés · Paiement simple</div></main>;
   }
 
@@ -1001,7 +1002,7 @@ function App() {
         </section>
         <section className="commission-settings">
           <div className="section-title"><div><p className="eyebrow">TRANSACTIONS</p><h2>Règles de commission</h2></div><button className="small-action" onClick={() => void loadCommissionRules()}>Actualiser</button></div>
-          <p className="muted">Les frais sont réglés à 2,5 % sur chaque type de transaction pris en charge. Sur les ventes, ils sont déduits du versement de l’organisateur ou du gérant. Sur un dépôt ou un remboursement, ils sont déduits du montant crédité. Tu peux ajuster chaque taux ici.</p>
+          <p className="muted">Les frais sont réglés à 2,5 % sur chaque type de transaction pris en charge. Sur les ventes, ils sont déduits du versement de l’organisateur ou du gérant. Sur un paiement qui crédite les E-Bucks ou un remboursement, ils sont déduits du montant crédité. Tu peux ajuster chaque taux ici.</p>
           {commissionRules.map((rule) => <div className="commission-rule-card" key={rule.transactionKind}>
             <div><b>{commissionKindLabel(rule.transactionKind)}</b><small>{rule.isActive ? 'Règle active' : 'Aucune commission prélevée'}</small></div>
             <label className="commission-rate">Taux (%)<input type="number" min="0" max="99.99" step="0.01" value={rule.rateBps / 100} onChange={(event) => { const value = Number(event.target.value); setCommissionRules((current) => current.map((item) => item.transactionKind === rule.transactionKind ? { ...item, rateBps: Math.max(0, Math.min(9999, Math.round((Number.isFinite(value) ? value : 0) * 100))) } : item)); }}/></label>
@@ -1041,7 +1042,7 @@ function App() {
 
 function commissionKindLabel(kind: string) {
   return ({
-    TOP_UP: 'Dépôts E-Bucks',
+    TOP_UP: 'Paiements E-Bucks',
     TICKET_PURCHASE: 'Achats de billets',
     SERVICE_PURCHASE: 'Achats de services',
     STAND_PAYMENT: 'Commandes de stands',
