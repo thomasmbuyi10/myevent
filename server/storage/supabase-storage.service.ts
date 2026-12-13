@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { supabaseStorageApiHeaders } from './supabase-storage.headers.js';
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -35,8 +36,7 @@ export class SupabaseStorageService {
     const upload = await fetch(`${url}/storage/v1/object/${this.bucketName()}/${objectPath}`, {
       method: 'POST',
       headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
+        ...supabaseStorageApiHeaders(key),
         'Content-Type': contentType,
         'x-upsert': 'false',
       },
@@ -62,20 +62,20 @@ export class SupabaseStorageService {
       const bucket = this.bucketName();
       const response = await fetch(`${url}/storage/v1/bucket`, {
         method: 'POST',
-        headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        headers: supabaseStorageApiHeaders(key, true),
         body: JSON.stringify({ id: bucket, name: bucket, public: true, file_size_limit: 8388608, allowed_mime_types: [...ALLOWED_TYPES] }),
       });
       if (response.ok) return;
       if (response.status === 409) {
         const existing = await fetch(`${url}/storage/v1/bucket/${bucket}`, {
-          headers: { apikey: key, Authorization: `Bearer ${key}` },
+          headers: supabaseStorageApiHeaders(key),
         });
         if (existing.ok) {
           const details = await existing.json() as { public?: boolean };
           if (details.public) return;
           const updated = await fetch(`${url}/storage/v1/bucket/${bucket}`, {
             method: 'PUT',
-            headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+            headers: supabaseStorageApiHeaders(key, true),
             body: JSON.stringify({ public: true, file_size_limit: 8388608, allowed_mime_types: [...ALLOWED_TYPES] }),
           });
           if (updated.ok) return;
@@ -86,8 +86,8 @@ export class SupabaseStorageService {
 
   private configuration() {
     const url = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
-    const key = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
-    if (!url || !key) throw new ServiceUnavailableException('Ajoute SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY dans les variables serveur de production pour activer les photos.');
+    const key = cleanEnvValue(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY);
+    if (!url || !key) throw new ServiceUnavailableException('Ajoute SUPABASE_URL et SUPABASE_SECRET_KEY dans les variables serveur de production pour activer les photos. L’ancienne SUPABASE_SERVICE_ROLE_KEY reste acceptée.');
     try {
       const parsed = new URL(url);
       if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname) throw new Error('invalid URL');

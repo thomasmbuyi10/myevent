@@ -15,6 +15,7 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "test:geniuspay": "node --import tsx --test scripts/test-geniuspay-config.mjs scripts/test-geniuspay-request.mjs",
     "test:api-client": "node --import tsx --test scripts/test-api-client.mjs",
+    "test:supabase-storage": "node --import tsx --test scripts/test-supabase-storage.mjs",
     "db:seed": "tsx prisma/seed.ts",
     "vercel-build": "node scripts/vercel-build.mjs",
     "storage:migrate-event-photos": "node --env-file=.env --import tsx server/storage/migrate-event-photos.ts",
