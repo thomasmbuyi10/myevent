@@ -16,6 +16,12 @@ export class CommerceController {
     return this.commerce.listCommissionRules();
   }
 
+  @Get('admin/commission-report')
+  @Roles(Role.ADMIN)
+  commissionReport() {
+    return this.commerce.getCommissionReport();
+  }
+
   @Patch('admin/commission-rules/:kind')
   @Roles(Role.ADMIN)
   updateCommissionRule(@Param('kind') kind: string, @Body() body: { rateBps?: number; isActive?: boolean }) {

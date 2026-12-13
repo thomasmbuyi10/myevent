@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketStatus, TransactionKind, TransactionStatus } from '@prisma/client';
+import { EventStatus, PaymentProvider, PaymentStatus, Role, ScanResult, TicketCategory, TicketStatus, TransactionKind, TransactionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { calculateCommission, creditWallet, recordCommission } from '../commerce/commission.js';
 
@@ -194,7 +194,7 @@ export class TicketsService {
   async listMine(userId: string) {
     return this.prisma.ticket.findMany({
       where: { buyerId: userId }, orderBy: { issuedAt: 'desc' },
-      select: { id: true, status: true, issuedAt: true, event: { select: { id: true, name: true, venue: true, startsAt: true } }, ticketType: { select: { name: true, priceFc: true } } },
+      select: { id: true, status: true, issuedAt: true, event: { select: { id: true, name: true, venue: true, startsAt: true } }, ticketType: { select: { name: true, category: true, priceFc: true } } },
     });
   }
 
@@ -323,7 +323,7 @@ export class TicketsService {
     return createHash('sha256').update(code).digest('hex');
   }
 
-  private ticketReceipt(ticket: { id: string; status: TicketStatus; issuedAt: Date; event: { id: string; name: string; venue: string; startsAt: Date }; ticketType: { name: string; priceFc: number } }, replayed: boolean) {
+  private ticketReceipt(ticket: { id: string; status: TicketStatus; issuedAt: Date; event: { id: string; name: string; venue: string; startsAt: Date }; ticketType: { name: string; category: TicketCategory; priceFc: number } }, replayed: boolean) {
     return { id: ticket.id, qrCode: ticket.id, status: ticket.status, issuedAt: ticket.issuedAt, event: ticket.event, ticketType: ticket.ticketType, replayed };
   }
 }

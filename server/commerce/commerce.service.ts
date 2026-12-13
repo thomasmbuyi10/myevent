@@ -16,6 +16,34 @@ export class CommerceService {
     }));
   }
 
+  async getCommissionReport() {
+    const [totals, groups, entries] = await Promise.all([
+      this.prisma.commissionEntry.aggregate({ _sum: { amountFc: true }, _count: { _all: true } }),
+      this.prisma.commissionEntry.groupBy({
+        by: ['transactionKind'],
+        _sum: { amountFc: true, grossFc: true },
+        _count: { _all: true },
+        orderBy: { transactionKind: 'asc' },
+      }),
+      this.prisma.commissionEntry.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        select: { transactionKind: true, grossFc: true, amountFc: true, rateBps: true, createdAt: true },
+      }),
+    ]);
+    return {
+      totalCommissionFc: totals._sum.amountFc ?? 0,
+      transactionCount: totals._count._all,
+      byKind: groups.map((group) => ({
+        transactionKind: group.transactionKind,
+        grossFc: group._sum.grossFc ?? 0,
+        commissionFc: group._sum.amountFc ?? 0,
+        count: group._count._all,
+      })),
+      entries,
+    };
+  }
+
   async updateCommissionRule(transactionKind: string, input: { rateBps?: number; isActive?: boolean }) {
     const kinds: TransactionKind[] = [TransactionKind.TOP_UP, TransactionKind.TICKET_PURCHASE, TransactionKind.SERVICE_PURCHASE, TransactionKind.STAND_PAYMENT, TransactionKind.REFUND];
     if (!kinds.includes(transactionKind as TransactionKind)) throw new BadRequestException('Type de transaction invalide.');

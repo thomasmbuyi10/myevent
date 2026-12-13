@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { EventStatus, Prisma, Role } from '@prisma/client';
+import { EventStatus, Prisma, Role, TicketCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SupabaseStorageService } from '../storage/supabase-storage.service.js';
 
@@ -13,7 +13,7 @@ export type EventDraftInput = {
   ticketRequired?: boolean;
   coverUrl?: string;
   photos?: string[];
-  ticketTypes?: Array<{ name?: string; priceFc?: number; quantity?: number }>;
+  ticketTypes?: Array<{ name?: string; category?: TicketCategory; priceFc?: number; quantity?: number }>;
   services?: Array<{ name?: string; priceFc?: number }>;
 };
 
@@ -29,7 +29,7 @@ const eventSummary = {
   photos: true,
   status: true,
   ticketRequired: true,
-  ticketTypes: { select: { id: true, name: true, priceFc: true, quantity: true, soldCount: true } },
+  ticketTypes: { select: { id: true, name: true, category: true, priceFc: true, quantity: true, soldCount: true } },
   services: { where: { isActive: true }, select: { id: true, name: true, priceFc: true } },
 } satisfies Prisma.EventSelect;
 
@@ -62,7 +62,7 @@ export class EventsService {
         ticketTypes: {
           where: { isActive: true },
           orderBy: { priceFc: 'asc' },
-          select: { id: true, name: true, priceFc: true, quantity: true, soldCount: true },
+          select: { id: true, name: true, category: true, priceFc: true, quantity: true, soldCount: true },
         },
         services: { where: { isActive: true }, select: { id: true, name: true, priceFc: true } },
       },
@@ -86,7 +86,7 @@ export class EventsService {
         ticketTypes: {
           where: { isActive: true },
           orderBy: { priceFc: 'asc' },
-          select: { id: true, name: true, priceFc: true, quantity: true, soldCount: true },
+          select: { id: true, name: true, category: true, priceFc: true, quantity: true, soldCount: true },
         },
         services: {
           where: { isActive: true },
@@ -261,9 +261,11 @@ export class EventsService {
     return items.map((item) => {
       const name = item.name?.trim();
       if (!name || name.length > 80) throw new BadRequestException('Chaque billet doit avoir un nom.');
+      const category = item.category ?? TicketCategory.STANDARD;
+      if (!Object.values(TicketCategory).includes(category)) throw new BadRequestException('Choisis une catégorie de billet valide.');
       if (!Number.isInteger(item.priceFc) || item.priceFc! < 0) throw new BadRequestException('Le prix doit être un nombre positif.');
       if (!Number.isInteger(item.quantity) || item.quantity! < 1) throw new BadRequestException('La quantité doit être au moins égale à 1.');
-      return { name, priceFc: item.priceFc!, quantity: item.quantity! };
+      return { name, category, priceFc: item.priceFc!, quantity: item.quantity! };
     });
   }
 

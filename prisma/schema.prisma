@@ -65,6 +65,12 @@ enum TransactionKind {
   ADJUSTMENT
 }
 
+enum TicketCategory {
+  STANDARD
+  VIP
+  VVIP
+}
+
 enum TransactionStatus {
   PENDING
   CONFIRMED
@@ -175,6 +181,7 @@ model TicketType {
   id          String   @id @default(cuid())
   eventId     String
   name        String
+  category    TicketCategory @default(STANDARD)
   priceFc     Int
   quantity    Int
   soldCount   Int      @default(0)
